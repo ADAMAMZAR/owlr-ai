@@ -8,7 +8,7 @@ const bundled = path.join(extensionPath, "bin", "owlr.exe");
 const installed = path.resolve("user", ".cargo", "bin", "owlr.exe");
 const installer = path.join(extensionPath, "bin", "owlr-setup.exe");
 
-function fixture(t, { present = false, universal = false, failure = false } = {}) {
+function fixture(t, { present = false, universal = false, failure = false, unix = false } = {}) {
     const commands = {}, env = new Map(), state = new Map(), installs = [], terminals = [], errors = [], prompts = [];
     let answer;
     const vscode = {
@@ -28,8 +28,17 @@ function fixture(t, { present = false, universal = false, failure = false } = {}
         vscode,
         "./cli": {
             installedCli: () => installed,
-            bundledInstaller: () => universal ? undefined : installer,
+            bundledInstaller: () => universal ? undefined : unix
+                ? { kind: "unix", file: bundled } : { kind: "windows", file: installer },
             resolveCli: () => present ? installed : universal ? "owlr" : bundled
+        },
+        "./unix": {
+            async installUnixCli(file, destination) {
+                installs.push([file, destination]);
+                if (failure) throw new Error("blocked");
+                present = true;
+            },
+            shellProfile: () => undefined
         },
         "node:fs": { existsSync: file => file === installed && present },
         "node:child_process": {
@@ -121,4 +130,27 @@ test("the universal package clears a stale bundled path without adding the worki
     await f.activate();
     assert.equal(f.env.has("PATH"), false);
     assert.deepEqual(f.prompts, []);
+});
+
+test("macOS and Linux wait for consent and run init from the installed copy", async t => {
+    const f = fixture(t, { unix: true });
+    await f.activate("Not Now");
+    await f.commands["owlr.setup"]();
+    assert.deepEqual(f.installs, []);
+    assert.deepEqual(f.terminals, []);
+    f.choose("Install & Set Up Agents");
+    await f.commands["owlr.setup"]();
+    assert.deepEqual(f.installs, [[bundled, installed]]);
+    assert.equal(f.env.get("PATH"), path.delimiter + path.dirname(installed));
+    assert.equal(f.terminals[0].shellPath, installed);
+    assert.deepEqual(f.terminals[0].shellArgs, ["init"]);
+    assert.ok(f.prompts.every(p => !p.message.includes("Windows")));
+});
+
+test("macOS and Linux keep using the bundled CLI if installation fails", async t => {
+    const f = fixture(t, { unix: true, failure: true });
+    await f.activate("Install & Set Up Agents");
+    assert.match(f.errors[0], /blocked/);
+    assert.equal(f.env.get("PATH"), path.delimiter + path.dirname(bundled));
+    assert.deepEqual(f.terminals, []);
 });

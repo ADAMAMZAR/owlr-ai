@@ -207,11 +207,8 @@ pub fn run(args: &[&str]) -> io::Result<i32> {
         if let Some(error) = reply["error"].as_str() {
             return Err(io::Error::other(error.to_owned()));
         }
-        if reply["started"] == true {
-            reader.get_ref().set_read_timeout(None)?;
-        } else if let Some(position) = reply["queued"].as_u64() {
+        if let Some(position) = reply["queued"].as_u64() {
             // The editor holds the command until one of the agent's tabs is free.
-            reader.get_ref().set_read_timeout(None)?;
             eprintln!(
                 "owlr run: every terminal tab of this agent is busy; queued at position {position}"
             );
@@ -220,7 +217,7 @@ pub fn run(args: &[&str]) -> io::Result<i32> {
         } else if let Some(code) = reply["exit"].as_i64().and_then(|n| i32::try_from(n).ok()) {
             out.finish()?;
             return Ok(code);
-        } else {
+        } else if reply["started"] != true {
             return Err(io::Error::other("Invalid terminal response"));
         }
         reply = next_reply(&mut reader)?;
@@ -241,6 +238,16 @@ pub(crate) fn submit(
     stream.shutdown(Shutdown::Write)?;
     let mut reader = BufReader::new(stream);
     let reply = next_reply(&mut reader)?;
+    if reply["started"] == true || reply["queued"].is_u64() {
+        // Only the first acknowledgement has a deadline. On macOS a fast
+        // command can close the socket before setsockopt, leaving the exit
+        // frame readable even though clearing the timeout returns EINVAL.
+        if let Err(error) = reader.get_ref().set_read_timeout(None)
+            && !(cfg!(target_os = "macos") && error.kind() == io::ErrorKind::InvalidInput)
+        {
+            return Err(error);
+        }
+    }
     Ok((reader, reply))
 }
 

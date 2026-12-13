@@ -154,9 +154,11 @@ impl Agent {
         dirs.extend(["/usr/local/bin", "/usr/bin", "/opt/homebrew/bin"].map(PathBuf::from));
         #[cfg(target_os = "macos")]
         if self.id == "codex" {
-            dirs.push(PathBuf::from("/Applications/Codex.app/Contents/Resources"));
-            if let Some(home) = env::home_dir() {
-                dirs.push(home.join("Applications/Codex.app/Contents/Resources"));
+            for apps in std::iter::once(PathBuf::from("/Applications"))
+                .chain(env::home_dir().map(|p| p.join("Applications")))
+            {
+                dirs.push(apps.join("Codex.app/Contents/Resources"));
+                dirs.push(apps.join("ChatGPT.app/Contents/Resources/codex-cli/bin"));
             }
         }
         if let Some(path) = dirs.iter().find_map(|dir| self.at(dir)) {

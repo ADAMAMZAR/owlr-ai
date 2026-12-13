@@ -1,4 +1,5 @@
 import { ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
+import { access, constants, stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -14,7 +15,31 @@ function executable(): Promise<string> {
     return resolved;
 }
 
+// GUI launches can omit the shell PATH. Use the same fallbacks as CLI setup.
+export async function macCodex(searchPath: string, home: string, canRun = isExecutable) {
+    const dirs = searchPath.split(":").filter(dir => path.posix.isAbsolute(dir));
+    dirs.push(path.posix.join(home, ".local/bin"), path.posix.join(home, ".cargo/bin"),
+        "/usr/local/bin", "/usr/bin", "/opt/homebrew/bin");
+    for (const apps of ["/Applications", path.posix.join(home, "Applications")]) {
+        dirs.push(path.posix.join(apps, "Codex.app/Contents/Resources"),
+            path.posix.join(apps, "ChatGPT.app/Contents/Resources/codex-cli/bin"));
+    }
+    for (const dir of dirs) {
+        const file = path.posix.join(dir, "codex");
+        if (await canRun(file)) return file;
+    }
+    return "codex";
+}
+
+async function isExecutable(file: string) {
+    try {
+        await access(file, constants.X_OK);
+        return (await stat(file)).isFile();
+    } catch { return false; }
+}
+
 async function locate(): Promise<string> {
+    if (process.platform === "darwin") return macCodex(process.env.PATH ?? "", os.homedir());
     if (process.platform !== "win32") return "codex";
     // VS Code need not inherit the Windows Store app's private PATH.
     const ps = path.join(process.env.SystemRoot || "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe");

@@ -43,17 +43,23 @@ You need Claude Code, Codex or Antigravity Desktop with Gemini.
    code --install-extension JJordan0C.owlr
    ```
 
-2. Set up your agents:
-   - **Windows x64**: open a trusted project in VS Code or Cursor, then open a
-     new integrated terminal and run `owlr --version`. The bundled CLI works
-     even if you dismiss the installation prompt. Choose **Install CLI Globally**
-     to use it in new external terminals too, or **Install & Set Up Agents**
-     to also run `owlr init`. Both choices install the CLI for your Windows
-     account and add its folder to your user PATH. You can run **Owlr AI:
-     Install CLI Globally** or **Owlr AI: Set Up Agents** later from the
-     Command Palette.
-   - **macOS and Linux**: install the CLI with a stable Rust toolchain, then
-     run the setup:
+2. Set up your agents.
+   - On **macOS**, **Linux** and **Windows x64**, open a trusted
+     project in VS Code or Cursor. Run `owlr --version` in a new integrated
+     terminal to check the bundled CLI. Choose **Install & Set Up Agents** to
+     install a stable copy for agent hooks and run `owlr init`. Choose
+     **Install CLI Globally** for the CLI alone. Both commands are available
+     later in the Command Palette as **Owlr AI: Set Up Agents** and
+     **Owlr AI: Install CLI Globally**. Dismissing the prompt leaves the
+     bundled CLI available in the editor.
+   - On **macOS and Linux**, the CLI installs in `~/.cargo/bin` or
+     `$CARGO_HOME/bin` without Rust or administrator rights. If that directory
+     is missing from PATH, you can add it to your shell profile when prompted.
+     Owlr uses `.zprofile` on macOS and `.bashrc` or `.zshrc` on Linux.
+     The Windows installer updates your user PATH.
+   - The native packages cover Apple Silicon and Intel Macs, Linux x64,
+     ARM64 and ARMv7 hard-float, Alpine x64 and ARM64, and Windows x64.
+     With the **universal VSIX**, use stable Rust to install the CLI.
 
      ```bash
      cargo install --locked --git https://github.com/JJordan0C/owlr-ai
@@ -72,7 +78,7 @@ session in that folder and ask for an edit. Run `owlr status` there to check
 the bridge connection and both watch settings.
 
 If you previously used the local `owlr-local.owlr` build, keep only
-`JJordan0C.owlr` enabled and run **Developer: Reload Window**. On Windows x64,
+`JJordan0C.owlr` enabled and run **Developer: Reload Window**. With a native package,
 run **Owlr AI: Install CLI Globally** to update the CLI if `owlr status` omits the watch settings.
 
 ### Build from source
@@ -157,11 +163,13 @@ in the agent process before calling `owlr read` or `owlr preview`.
 
 `owlr run 'cargo test'` uses the VS Code terminal when the workspace listener
 is available. On Windows it opens Windows Terminal when there is no listener.
-**Codex PowerShell** has a blue
-tab icon and **Claude Code PowerShell** an orange one. Each tab starts in the
+On macOS, the extension uses `/bin/zsh`. On Linux it looks for Bash, then zsh,
+then PowerShell. Minimal Alpine containers need the `bash` package for
+agent terminals. File replay and the CLI work without Bash. Windows uses PowerShell.
+Codex tabs have a blue icon and Claude Code tabs an orange one. Each tab starts in the
 workspace root and retains its own shell state. The CLI detects the calling
 agent from its environment. Pass `--agent codex` or `--agent claude-code` to
-choose explicitly. A regular shell uses **Agent PowerShell**.
+choose explicitly. Commands without a detected agent use the **Agent** tab.
 
 Commands an agent runs one after another share its first tab and the shell
 state there. A command that arrives while that tab is busy opens the next tab,
@@ -169,8 +177,11 @@ for example **Codex PowerShell 2**, up to `owlr.agentTerminals` tabs per agent
 (3 by default). Further commands wait in line, and `owlr run` reports the
 position on stderr. A command typed in an agent tab also keeps the tab busy.
 
-The terminal uses VS Code shell integration. Its prompt reports a failed native
-program's PowerShell `$LASTEXITCODE` in the command completion event. For example,
+The terminal uses VS Code shell integration. Owlr zsh tabs load your shell
+configuration and skip Oh My Posh prompt hooks so VS Code can report when
+a command finishes. Other terminals keep their usual prompt. On macOS and Linux,
+`owlr run --agent codex "sh -c 'exit 7'"` returns 7. On Windows the prompt
+reports the native program's PowerShell `$LASTEXITCODE`. For example,
 `owlr run --agent codex 'cmd.exe /d /c exit 7'` returns 7 to the caller on
 Windows. A successful command returns 0. Press Ctrl+C in the tab to interrupt.
 
@@ -512,9 +523,9 @@ cargo test && cargo clippy --all-targets   # Rust core (tests/map.rs needs ../ow
 cd vscode && npm install && npm test       # builds with tsc, then node --test
 ```
 
-The extension runs `owlr` from `~/.cargo/bin` (or `$CARGO_HOME/bin`), else the
-copy bundled in its Windows package, else `PATH`. Hooks always point at the
-`~/.cargo/bin` copy, which stays put across extension updates.
+The extension checks `~/.cargo/bin` (or `$CARGO_HOME/bin`) first, then its
+bundled CLI, then `PATH`. The setup command runs the installed CLI so hooks
+keep working across extension updates.
 
 ### Marketplace packages
 
@@ -522,15 +533,36 @@ copy bundled in its Windows package, else `PATH`. Hooks always point at the
 vscode/scripts/package.ps1 -Repo owner/name      # writes vscode/dist/owlr-<version>-win32-x64.vsix and owlr-<version>.vsix
 ```
 
-The `win32-x64` package bundles the CLI and the Windows installer. The extension
-adds the CLI directory to new integrated terminals on activation. **Owlr AI:
-Install CLI Globally** asks before installing or replacing the CLI in
-`~/.cargo/bin` (or `$CARGO_HOME/bin`) and updating the user `PATH`. **Owlr AI:
-Set Up Agents** uses the installed CLI for `owlr init` and asks to install it
-if missing. The universal package has no binaries and is what macOS and Linux receive.
+On macOS, install the Xcode command line tools and run `npm ci` in `vscode/`.
+From the repository root, build either or both packages.
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+bash vscode/scripts/package-unix.sh owner/name darwin-arm64
+bash vscode/scripts/package-unix.sh owner/name darwin-x64
+```
+
+For Linux packages, run `npm ci` in `vscode/` and put Zig 0.14.1 on PATH.
+The build uses Zig to compile SQLite and Rust's bundled linker to produce
+static musl binaries. Linux and Alpine share one executable per architecture.
+On Linux, install `qemu-user` to smoke-test foreign architectures.
+
+```bash
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
+for target in linux-x64 linux-arm64 linux-armhf alpine-x64 alpine-arm64; do
+  bash vscode/scripts/package-unix.sh owner/name "$target"
+done
+```
+
+Each macOS VSIX in `vscode/dist/` contains an ad hoc signed CLI for one
+architecture. The script checks the packaged target, execute bit, architecture
+and signature. The `win32-x64` package bundles the CLI and Windows installer.
+The universal fallback has no binaries. The extension adds the selected CLI
+directory to new integrated terminals and asks before installing or replacing
+the per-user copy.
 
 Record user-visible changes under **Unreleased** in the
-[extension changelog](vscode/CHANGELOG.md) as you make them. Both VSIX packages
+[extension changelog](vscode/CHANGELOG.md) as you make them. All nine packages
 include this file.
 
 To release a new version, update the extension version in `vscode/package.json`
@@ -538,7 +570,7 @@ and its npm lockfile. Move the unreleased notes under a heading such as
 `## 0.1.20 - 2026-12-09` using the new version and release date. Leave an empty
 `## Unreleased` above it for the next cycle. Push the matching version tag
 (for example, `v0.1.20`). The **Publish Owlr AI** GitHub Actions workflow runs the Rust and
-extension tests and builds both VSIX files on Windows. Separate release jobs
+extension tests on Linux, Windows x64, Apple Silicon and Intel Macs. Separate release jobs
 publish the same packages as `JJordan0C.owlr` on Visual Studio Marketplace
 and Open VSX using Trusted Publishing. Each registry trusts `publish.yml`
 with its own GitHub environment (`vscode-marketplace` or `open-vsx`).

@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 0.1.23 - 2026-12-13
+
+### Added
+
+- The macOS extension ships with a native CLI for Apple Silicon and Intel.
+  Use it immediately in VS Code or choose **Install & Set Up Agents** to
+  install a stable copy for hooks. Adding the CLI to your zsh PATH is optional.
+- Agent terminals on macOS use the built-in zsh shell and keep their working
+  directory and variables between commands.
+- Linux x64, ARM64 and ARMv7 hard-float packages and Alpine x64 and ARM64
+  packages include a static CLI. Install it for your account from VS Code
+  without Rust. Shell profile changes are optional.
+- Linux agent terminals prefer Bash, then zsh, then PowerShell.
+
+### Fixed
+
+- On macOS, Owlr now finds Codex inside ChatGPT or the standalone Codex app
+  when VS Code starts without Codex on PATH. This restores edit replay after
+  a file preview and lets agent setup find the bundled CLI.
+- On macOS, fast terminal commands could report “Invalid argument” when the
+  listener closed the connection before the CLI read the exit status.
+- Owlr zsh tabs now skip Oh My Posh prompt hooks that could leave a finished
+  command waiting for an exit status. Other terminals are unaffected.
+
 ## 0.1.22 - 2026-12-10
 
 ### Added

@@ -21,18 +21,22 @@ and every prompt becomes one group of changes you can review later.
 
 ## Getting started
 
-1. Install the extension and open a trusted project. On **Windows x64**, run
-   `owlr --version` in a new integrated terminal in VS Code or Cursor.
-   Choose **Install CLI Globally** to add Owlr to your Windows user PATH for
-   new external terminals. If you dismiss the prompt, the integrated CLI still
-   works. **Owlr AI: Install CLI Globally** is also in the Command Palette.
+1. Install the extension and open a trusted project. On **macOS**, **Linux** and
+   **Windows x64**, run `owlr --version` in a new integrated terminal in
+   VS Code or Cursor. The bundled CLI works even if you dismiss the prompt.
 2. Choose **Install & Set Up Agents** in the notification or run **Owlr AI:
-   Set Up Agents** from the Command Palette. On Windows x64, setup asks before
+   Set Up Agents** from the Command Palette. Native packages ask before
    installing a missing CLI for your account so hooks have a stable path.
    Select Claude Code or Codex to install their hooks and skill,
    or Antigravity Desktop to configure its MCP server and file hooks.
 3. Click **Owlr AI** in the status bar and choose **Auto**. Start a new agent
    session in your project and ask for a change.
+
+For the CLI alone, run **Owlr AI: Install CLI Globally**. On Linux and macOS,
+this installs `owlr` in `~/.cargo/bin` (or `$CARGO_HOME/bin`). If needed,
+you can add that folder to PATH for new terminals when prompted. Owlr asks
+before updating `.zprofile` on macOS or `.bashrc` or `.zshrc` on Linux.
+The Windows installer updates your user PATH.
 
 The status bar shows your selection, for example **Owlr AI (Auto)**. Click it
 or run **Owlr AI: Show Controls** to open the panel beside your code. Check the
@@ -49,8 +53,12 @@ project** overrides the default until you select **Use default**.
 ## Requirements
 
 - **Claude Code**, **Codex** (CLI or Desktop), or **Antigravity Desktop** with Gemini.
-- **Windows x64**: the CLI ships with the extension.
-- **macOS and Linux**: install the CLI from source with
+- **macOS (Apple Silicon and Intel)** and **Windows x64** include the CLI.
+  Agent terminals on macOS use the built-in zsh shell.
+- **Linux x64, ARM64 and ARMv7 hard-float** and **Alpine x64 and ARM64**
+  include the CLI. Agent terminals prefer Bash and also support zsh.
+  Install the `bash` package in minimal Alpine containers for `owlr run`.
+- The **universal VSIX** requires a separate CLI. Install it with
   `cargo install --locked --git https://github.com/JJordan0C/owlr-ai`, then
   run `owlr init` in a terminal.
 

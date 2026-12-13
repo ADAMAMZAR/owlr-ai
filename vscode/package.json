@@ -2,7 +2,7 @@
   "name": "owlr",
   "displayName": "Owlr AI",
   "publisher": "JJordan0C",
-  "version": "0.1.22",
+  "version": "0.1.23",
   "description": "Watch Claude Code and Codex work: every edit replayed live in your editor, grouped per prompt.",
   "icon": "media/icon.png",
   "license": "MIT",
@@ -20,8 +20,8 @@
   "activationEvents": ["*"],
   "contributes": {
     "colors": [
-      { "id": "owlr.codexTerminal", "description": "Codex PowerShell tab icon", "defaults": { "dark": "#559DFF", "light": "#1559A6", "highContrast": "#8DBFFF", "highContrastLight": "#114780" } },
-      { "id": "owlr.claudeTerminal", "description": "Claude Code PowerShell tab icon", "defaults": { "dark": "#F29455", "light": "#A04713", "highContrast": "#FFB275", "highContrastLight": "#803508" } }
+      { "id": "owlr.codexTerminal", "description": "Codex terminal tab icon", "defaults": { "dark": "#559DFF", "light": "#1559A6", "highContrast": "#8DBFFF", "highContrastLight": "#114780" } },
+      { "id": "owlr.claudeTerminal", "description": "Claude Code terminal tab icon", "defaults": { "dark": "#F29455", "light": "#A04713", "highContrast": "#FFB275", "highContrastLight": "#803508" } }
     ],
     "icons": {
       "owlr-owl": { "description": "Owlr AI owl", "default": { "fontPath": "./media/owlr.woff", "fontCharacter": "\\E001" } },

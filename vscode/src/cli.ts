@@ -16,12 +16,14 @@ function executable(host: Host) {
 }
 
 /**
- * Where `cargo install` and the Windows installer put the CLI. `owlr init`
+ * Where `cargo install` and the extension install the CLI. `owlr init`
  * writes this path into the agents' hooks, so it must not move between
  * extension updates: the bundled copy below does.
  */
 export function installedCli(host: Host = local) {
-    const cargo = host.env.CARGO_HOME || path.join(host.home, ".cargo");
+    const custom = host.env.CARGO_HOME;
+    const cargo = custom && (host.platform === "win32" || path.isAbsolute(custom))
+        ? custom : path.join(host.home, ".cargo");
     return path.join(cargo, "bin", executable(host));
 }
 
@@ -33,8 +35,10 @@ export function resolveCli(extensionPath: string, host: Host = local) {
     return host.exists(bundled) ? bundled : executable(host);
 }
 
-/** The Windows installer shipped in the platform package; the universal package has none. */
-export function bundledInstaller(extensionPath: string, host: Host = local) {
-    const installer = path.join(extensionPath, "bin", "owlr-setup.exe");
-    return host.platform === "win32" && host.exists(installer) ? installer : undefined;
+/** Windows has a dedicated installer. macOS and Linux install the bundled binary directly. */
+export function bundledInstaller(extensionPath: string, host: Host = local): { kind: "windows" | "unix"; file: string } | undefined {
+    if (host.platform !== "win32" && host.platform !== "darwin" && host.platform !== "linux") return;
+    const windows = host.platform === "win32";
+    const file = path.join(extensionPath, "bin", windows ? "owlr-setup.exe" : "owlr");
+    if (host.exists(file)) return { kind: windows ? "windows" : "unix", file };
 }

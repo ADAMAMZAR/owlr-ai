@@ -2,13 +2,16 @@ import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import * as vscode from "vscode";
+import { stripZshMarker, unixShell } from "./unix";
 import type { Reply, Slot } from "./terminal-pool";
 
 export type TerminalAgent = "codex" | "claude-code" | "generic";
+const shellPath = unixShell();
+const shellName = shellPath?.endsWith("/bash") ? "bash" : shellPath?.endsWith("/zsh") ? "zsh" : "PowerShell";
 const tabs = {
-    codex: { name: "Codex PowerShell", color: new vscode.ThemeColor("owlr.codexTerminal") },
-    "claude-code": { name: "Claude Code PowerShell", color: new vscode.ThemeColor("owlr.claudeTerminal") },
-    generic: { name: "Agent PowerShell", color: undefined }
+    codex: { name: "Codex " + shellName, color: new vscode.ThemeColor("owlr.codexTerminal") },
+    "claude-code": { name: "Claude Code " + shellName, color: new vscode.ThemeColor("owlr.claudeTerminal") },
+    generic: { name: "Agent " + shellName, color: undefined }
 };
 
 function powerShell() {
@@ -27,17 +30,17 @@ function waitForShell(terminal: vscode.Terminal): Promise<vscode.TerminalShellIn
             if (event.terminal === terminal) { cleanup(); resolve(event.shellIntegration); }
         });
         const closed = vscode.window.onDidCloseTerminal(t => {
-            if (t === terminal) { cleanup(); reject(new Error("Agent PowerShell was closed")); }
+            if (t === terminal) { cleanup(); reject(new Error("Agent terminal was closed")); }
         });
         const timeout = setTimeout(() => {
             cleanup();
-            reject(new Error("PowerShell shell integration did not start. Check terminal.integrated.shellIntegration.enabled."));
+            reject(new Error("Shell integration did not start. Check terminal.integrated.shellIntegration.enabled."));
         }, 15000);
         function cleanup() { clearTimeout(timeout); ready.dispose(); closed.dispose(); }
     });
 }
 
-/** One tab of an agent: the first is "Codex PowerShell", the next "Codex PowerShell 2". */
+/** Each agent has its own numbered terminal tabs. */
 export class AgentTerminal implements Slot, vscode.Disposable {
     private terminal?: vscode.Terminal;
     private running?: vscode.TerminalShellExecution;
@@ -73,12 +76,21 @@ export class AgentTerminal implements Slot, vscode.Disposable {
         this.claimed = true;
         try {
             if (this.disposed || !vscode.workspace.isTrusted) throw new Error("Trusted workspace required");
+            if (process.platform === "linux" && !shellPath) {
+                throw new Error("Owlr AI needs Bash or zsh for VS Code terminal commands. On Alpine, install the bash package.");
+            }
             // The tab is a real TTY, so git and gh would open an interactive pager
             // that waits for a key no agent can press. Both treat "cat" as no pager.
             this.terminal ??= vscode.window.createTerminal({
-                ...tab, cwd: this.cwd, shellPath: powerShell(), isTransient: true,
-                env: { GIT_PAGER: "cat", GH_PAGER: "cat" },
-                location: vscode.TerminalLocation.Panel, iconPath: new vscode.ThemeIcon("terminal-powershell")
+                ...tab, cwd: this.cwd, shellPath: shellPath ?? powerShell(), isTransient: true,
+                env: {
+                    GIT_PAGER: "cat", GH_PAGER: "cat",
+                    ...(shellName === "zsh" && {
+                        OWLR_USER_ZDOTDIR: process.env.ZDOTDIR ?? "",
+                        ZDOTDIR: path.join(__dirname, "../shell")
+                    })
+                },
+                location: vscode.TerminalLocation.Panel, iconPath: new vscode.ThemeIcon(shellName === "PowerShell" ? "terminal-powershell" : "terminal")
             });
             const terminal = this.terminal;
             terminal.show(true);
@@ -86,7 +98,7 @@ export class AgentTerminal implements Slot, vscode.Disposable {
             const shell = await waitForShell(terminal);
             if (this.running || this.disposed || terminal !== this.terminal) throw new Error("Terminal unavailable or busy");
 
-            if (this.initialized !== terminal) {
+            if (shellName === "PowerShell" && this.initialized !== terminal) {
                 const script = path.join(__dirname, "../shell/agent-prompt.ps1").replace(/'/g, "''");
                 if (await this.execute(terminal, shell, ". '" + script + "'", reply) !== 0) {
                     throw new Error("Could not initialize PowerShell exit reporting");
@@ -116,21 +128,21 @@ export class AgentTerminal implements Slot, vscode.Disposable {
             const closed = new Promise<number>((resolve, reject) => listeners.push(vscode.window.onDidCloseTerminal(t => {
                 if (t !== terminal) return;
                 if (t.exitStatus?.reason === vscode.TerminalExitReason.Process && t.exitStatus.code !== undefined) resolve(t.exitStatus.code);
-                else reject(new Error("PowerShell closed during execution"));
+                else reject(new Error("Terminal closed during execution"));
             })));
             const output = (async () => {
                 for await (const chunk of execution.read()) {
                     if (finished) break;
-                    const text = stripVTControlCharacters(chunk);
+                    const text = stripVTControlCharacters(shellName === "zsh" ? stripZshMarker(chunk) : chunk);
                     if (text) await reply({ output: text });
                 }
             })();
-            // An explicit PowerShell exit may close the PTY without ending the
+            // An explicit exit may close the PTY without ending the
             // execution's read iterator. The process status then completes the job.
             const exit = await Promise.race([Promise.all([ended, output]).then(([code]) => code), closed]);
             if (exit !== undefined) return exit;
             if (terminal.exitStatus?.code !== undefined) return terminal.exitStatus.code;
-            throw new Error("PowerShell did not report an exit status");
+            throw new Error(shellName + " did not report an exit status");
         } finally { finished = true; listeners.forEach(l => l.dispose()); }
     }
 
