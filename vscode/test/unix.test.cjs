@@ -85,8 +85,9 @@ test("the shell profile preserves existing content and quotes the CLI path liter
     await addToShellPath(profile, bin);
     await addToShellPath(profile, bin);
     for (const shell of process.platform === "darwin" ? ["/bin/zsh", "/bin/bash"] : ["/bin/bash"]) {
-        const output = execFileSync(shell, ["-fc", 'source "$1" && echo "$EXISTING $PATH"', shell, profile],
-            { encoding: "utf8", env: { PATH: "/usr/bin" } });
+        // macOS runners can modify PATH in /etc/zshenv even with zsh -f.
+        const output = execFileSync(shell, ["-fc", 'export PATH=/usr/bin; source "$1" && echo "$EXISTING $PATH"', shell, profile],
+            { encoding: "utf8", env: { HOME: root, PATH: "/usr/bin:/bin" } });
         assert.equal(output.trim(), "ok /usr/bin:" + bin);
     }
 });

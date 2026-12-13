@@ -2,7 +2,7 @@
   "name": "owlr",
   "displayName": "Owlr AI",
   "publisher": "JJordan0C",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "description": "Watch Claude Code and Codex work: every edit replayed live in your editor, grouped per prompt.",
   "icon": "media/icon.png",
   "license": "MIT",
