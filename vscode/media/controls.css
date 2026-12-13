@@ -25,6 +25,25 @@ h1 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -.5px; }
 dl { display: grid; grid-template-columns: 1fr auto; margin: 0; align-items: center; row-gap: 8px; }
 dt, p { color: var(--muted); }
 dd { margin: 0; text-align: right; font-weight: 500; }
+#cli-detail { margin-top: 3px; color: var(--muted); font-size: .92em; text-align: right; }
+.cli-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.cli-actions button {
+    flex: 1 0 auto;
+    width: auto;
+    min-height: 26px;
+    margin: 0;
+    padding: 4px 8px;
+    font-size: .92em;
+    justify-content: center;
+    background: var(--vscode-button-secondaryBackground);
+    color: var(--vscode-button-secondaryForeground);
+}
+.cli-actions button:hover:enabled { background: var(--vscode-button-secondaryHoverBackground); }
+.cli-actions [data-action="install"] { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+.cli-actions [data-action="install"]:hover:enabled { background: var(--vscode-button-hoverBackground); }
+#hook-status { font-weight: 500; text-align: right; }
+#hook-detail { margin-top: 0; font-size: .92em; }
+#hook-command { overflow-wrap: anywhere; color: var(--vscode-textPreformat-foreground); }
 .setting { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; }
 select {
     width: 48%;
@@ -62,7 +81,7 @@ button {
     cursor: pointer;
 }
 [hidden] { display: none; }
-button:hover { background: var(--vscode-list-hoverBackground); color: var(--vscode-list-hoverForeground); }
+button:hover:enabled { background: var(--vscode-list-hoverBackground); color: var(--vscode-list-hoverForeground); }
 #inherit { color: var(--vscode-textLink-foreground); overflow-wrap: anywhere; }
 button[role="switch"] {
     flex: none;
@@ -95,6 +114,7 @@ button[aria-checked="true"] {
 button[aria-checked="true"]::after { order: 1; }
 button[role="switch"]:hover { outline: 1px solid var(--vscode-focusBorder); }
 button:disabled, select:disabled { opacity: .65; cursor: progress; }
+button[aria-pressed]:disabled, #inherit:disabled { color: var(--vscode-disabledForeground); cursor: not-allowed; opacity: 1; }
 select:focus-visible, button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 button[aria-pressed]::before {
     content: "";
@@ -124,7 +144,7 @@ small:empty { display: none; }
 [data-agent="claude-code"] { --agent-color: var(--vscode-owlr-claudeTerminal, #f29455); }
 [data-agent="codex"] { --agent-color: var(--vscode-owlr-codexTerminal, #559dff); }
 [data-agent="gemini"] { --agent-color: #aa91ed; }
-#modes [data-agent]:not([data-agent=""])::after {
+#modes [data-agent]:enabled:not([data-agent=""])::after {
     content: "";
     width: 8px;
     height: 8px;
@@ -132,6 +152,7 @@ small:empty { display: none; }
     border-radius: 50%;
     background: var(--agent-color, var(--muted));
 }
+#sessions button:disabled::after { display: none; }
 #sessions button.child { padding-left: 26px; }
 #sessions button.active span { font-weight: 600; }
 p { margin: 6px 0; line-height: 1.5; }

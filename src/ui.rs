@@ -24,6 +24,11 @@ const GROUPS: &[(&str, &[Command])] = &[
                 "status",
             ),
             Command(
+                "agents",
+                "List detected agent applications as JSON",
+                "agents --json",
+            ),
+            Command(
                 "watch",
                 "Turn terminal or VS Code monitoring on or off for this user",
                 "watch terminal|vscode on|off",

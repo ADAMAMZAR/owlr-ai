@@ -31,3 +31,57 @@ test("a group gets the commit that changed every file to its recorded contents",
     files[1].repo = "/other";
     assert.equal(await groupCommit(files, readGit), undefined);
 });
+
+test("Last AI Changes scopes stored groups, mixed edits and the last badge to open folders", async t => {
+    const Module = require("node:module");
+    const path = require("node:path");
+    const { fileURLToPath, pathToFileURL } = require("node:url");
+    const first = path.resolve("app"), second = path.resolve("app-other");
+    const folder = fsPath => ({ uri: { scheme: "file", fsPath } });
+    const entry = root => ({ uri: pathToFileURL(path.join(root, "index.ts")).href, line: 0 });
+    const local = entry(first), other = entry(second);
+    const history = [
+        { id: "foreign", title: "Other project", files: [other] },
+        { id: "empty", title: "No changes", files: [] },
+        { id: "both", title: "Both", files: [local, other] }
+    ];
+    let updateFolders;
+    const vscode = {
+        EventEmitter: class { fire() {} },
+        Uri: { parse: uri => ({ scheme: "file", fsPath: fileURLToPath(uri) }) },
+        TreeItem: class { constructor(label) { this.label = label; } },
+        ThemeIcon: class {}, TreeItemCollapsibleState: { Collapsed: 1 },
+        workspace: { workspaceFolders: [folder(first)], onDidChangeWorkspaceFolders(fn) { updateFolders = fn; } },
+        window: { createTreeView: () => ({ onDidChangeVisibility() {} }), onDidChangeWindowState() {} },
+        commands: { registerCommand() {} }
+    };
+    const load = Module._load;
+    const mock = t.mock.method(Module, "_load", function(id, ...args) {
+        return id === "vscode" ? vscode : load.call(this, id, ...args);
+    });
+    const { Groups } = require("../out/groups");
+    mock.mock.restore();
+    const tree = new Groups({ get: () => history, update() {} }, () => 1);
+    const ids = () => tree.getChildren().map(group => group.id);
+    assert.deepEqual(ids(), ["both"]);
+    assert.deepEqual(tree.getChildren(history[2]), [local]);
+    assert.equal(tree.getTreeItem(history[2]).label, "(last) Both");
+    const shown = [];
+    vscode.Range = class {};
+    vscode.workspace.openTextDocument = async uri => ({ uri, lineCount: 1, lineAt: () => ({ range: { start: 0 } }) });
+    vscode.window.showTextDocument = (doc, opts) => shown.push([doc.uri.fsPath, opts.viewColumn]);
+    await tree.open(other);
+    await tree.open(local);
+    assert.deepEqual(shown, [[path.join(first, "index.ts"), 1]]);
+    tree.record("outside", "Wrong window", "Codex", other);
+    tree.record("both", "Outside follow-up", "Codex", other);
+    assert.equal(history[2].title, "Both");
+    vscode.workspace.workspaceFolders = [];
+    updateFolders();
+    assert.deepEqual(ids(), []);
+    vscode.workspace.workspaceFolders = [folder(first), folder(second)];
+    updateFolders();
+    assert.deepEqual(ids(), ["foreign", "both"]);
+    assert.deepEqual(tree.getChildren(history[2]), [local, other]);
+    assert.equal(tree.getTreeItem(history[0]).label, "(last) Other project");
+});

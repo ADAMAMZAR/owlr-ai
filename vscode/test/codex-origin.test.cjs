@@ -96,8 +96,15 @@ test("Desktop replays each selected worker's edit to a shared file once", { time
     const mock = t.mock.method(Module, "_load", function(id, ...args) {
         return id === "vscode" ? vscode : load.call(this, id, ...args);
     });
-    const { followDesktop, approvedHook } = require("../out/desktop");
+    const { followDesktop, approvedHook, editTitle } = require("../out/desktop");
     mock.mock.restore();
+
+    const prompt = (turnId, text, completedAtMs) => ({ turnId, completedAtMs,
+        item: { type: "userMessage", content: [{ type: "text", text }] } });
+    const messages = [prompt("first", "Fix the parser.", 1), prompt("other", "Other project", 2),
+        prompt("first", "A later question", 4)];
+    assert.equal(editTitle(messages, "first", 3), "Fix the parser");
+    assert.equal(editTitle(messages, "unknown", 3), undefined);
 
     const globalFile = path.join(root, "user", "hooks.json");
     const exe = require("../out/cli").installedCli().replaceAll("\\", "/");

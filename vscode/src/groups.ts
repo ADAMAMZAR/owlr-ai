@@ -1,7 +1,9 @@
 import * as path from "node:path";
+import { realpath } from "node:fs/promises";
 import * as vscode from "vscode";
 import { groupCommit, Snapshot } from "./group-git";
 import { StructureChange } from "./structure";
+import { isInside } from "./workspace";
 import type { PlaybackAgent } from "./playback";
 
 export type Agent = PlaybackAgent | "Codex Desktop";
@@ -18,12 +20,15 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
     private readonly changes = new vscode.EventEmitter<void>();
     readonly onDidChangeTreeData = this.changes.event;
     private readonly groups: Group[];
+    private roots: string[] = [];
+    private visible: Group[] = [];
     private readonly subscriptions: vscode.Disposable[] = [];
     private checking?: Promise<void>;
     private readonly view: vscode.TreeView<Node>;
 
-    constructor(private readonly state: vscode.Memento) {
+    constructor(private readonly state: vscode.Memento, private readonly editorColumn: () => vscode.ViewColumn | undefined) {
         this.groups = state.get<Group[]>(stateKey, []);
+        this.updateFolders();
         this.view = vscode.window.createTreeView("owlr.groups", { treeDataProvider: this, showCollapseAll: true });
         this.subscriptions.push(this.view, this.changes,
             vscode.commands.registerCommand("owlr.openGroupFile", (entry: Entry) => this.open(entry)),
@@ -35,21 +40,44 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
             }),
             vscode.commands.registerCommand("owlr.collectTabs", () => this.collect()),
             vscode.commands.registerCommand("owlr.refreshGroups", () => this.refresh()),
+            vscode.workspace.onDidChangeWorkspaceFolders(() => this.updateFolders()),
             this.view.onDidChangeVisibility(e => { if (e.visible) void this.refresh(); }),
             vscode.window.onDidChangeWindowState(e => { if (e.focused && this.view.visible) void this.refresh(); })
         );
     }
 
+    // A multi-root workspace keeps its memento when folders are removed.
+    // Keep that history intact so adding a folder back restores its groups.
+    private updateFolders() {
+        const roots = (vscode.workspace.workspaceFolders ?? [])
+            .filter(folder => folder.uri.scheme === "file").map(folder => folder.uri.fsPath);
+        this.roots = roots;
+        this.updateVisible();
+        // Replays use canonical paths, including when a folder was opened via a link.
+        void Promise.all(roots.map(root => realpath(root).catch(() => root))).then(paths => {
+            if (this.roots !== roots || paths.every((p, i) => p === roots[i])) return;
+            this.roots = [...roots, ...paths];
+            this.updateVisible();
+        });
+    }
+    private inProject(entry: Entry) {
+        const uri = vscode.Uri.parse(entry.uri);
+        return uri.scheme === "file" && this.roots.some(root => isInside(root, uri.fsPath));
+    }
+    private updateVisible() {
+        this.visible = this.groups.filter(group => group.files.some(file => this.inProject(file)));
+        this.changes.fire();
+    }
     private save() {
         if (this.groups.length > maxGroups) this.groups.length = maxGroups;
-        this.changes.fire();
+        this.updateVisible();
         return this.state.update(stateKey, this.groups);
     }
     private async refresh() {
         if (this.checking) return this.checking;
         this.checking = (async () => {
-            for (const group of this.groups.slice(1)) {
-                if (group.commit || !group.files.length || !group.files.every(f => f.snapshot)) continue;
+            for (const group of this.visible.slice(1)) {
+                if (group.commit || !group.files.every(f => f.snapshot && this.inProject(f))) continue;
                 const snapshots = group.files.map(f => f.snapshot!);
                 const sha = await groupCommit(snapshots);
                 if (sha && group.files.length === snapshots.length && group.files.every((f, i) => f.snapshot === snapshots[i])) {
@@ -61,6 +89,7 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
         return this.checking;
     }
     record(id: string, title: string | undefined, agent: Agent, entry: Entry, previousId?: string) {
+        if (!this.inProject(entry)) return;
         let group = this.groups.find(g => g.id === id);
         if (previousId && previousId !== id) {
             const previous = this.groups.find(g => g.id === previousId);
@@ -69,7 +98,7 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
                 if (!previous.files.length) this.groups.splice(this.groups.indexOf(previous), 1);
             }
         }
-        const oldLast = this.groups[0];
+        const oldLast = this.visible[0];
         if (!group) {
             group = {
                 id, title: title || "Changes to " + path.basename(vscode.Uri.parse(entry.uri).fsPath),
@@ -96,8 +125,8 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
     }
     /** Groups whose structure changed, most recent first. */
     withStructure() {
-        return this.groups.filter(g => g.structure?.before && g.structure.after && g.structure.lines?.length)
-            .map(g => ({ id: g.id, title: (g === this.groups[0] ? "(last) " : "") + g.title, summary: g.structure!.summary ?? "",
+        return this.visible.filter(g => g.structure?.before && g.structure.after && g.structure.lines?.length)
+            .map(g => ({ id: g.id, title: (g === this.visible[0] ? "(last) " : "") + g.title, summary: g.structure!.summary ?? "",
                 before: g.structure!.before, after: g.structure!.after }));
     }
     structureBefore(id: string) { return this.groups.find(g => g.id === id)?.structure?.before; }
@@ -106,15 +135,18 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
         return new Set(this.groups.flatMap(g => [g.structure?.before, g.structure?.after]).filter((id): id is string => !!id));
     }
     getChildren(node?: Node): Node[] {
-        if (!node) return this.groups;
-        if ("files" in node) return hasStructure(node) ? [{ kind: "structure", group: node }, ...node.files] : node.files;
+        if (!node) return this.visible;
+        if ("files" in node) {
+            const files = node.files.filter(file => this.inProject(file));
+            return files.length && hasStructure(node) ? [{ kind: "structure", group: node }, ...files] : files;
+        }
         if ("kind" in node && node.kind === "structure") {
             return (node.group.structure?.lines ?? []).map(text => ({ kind: "structureLine", group: node.group, text }));
         }
         return [];
     }
     private label(group: Group) {
-        const badge = group === this.groups[0] ? "(last) " : group.commit ? "(" + group.commit.slice(0, 8) + ") " : "";
+        const badge = group === this.visible[0] ? "(last) " : group.commit ? "(" + group.commit.slice(0, 8) + ") " : "";
         return badge + group.title;
     }
     private browse() {
@@ -122,14 +154,14 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
         const picker = vscode.window.createQuickPick<Row>();
         const expanded = new Set<string>();
         const render = () => {
-            picker.placeholder = this.groups.length ? "Expand a group or open a file" : "No changes recorded yet";
-            picker.items = this.groups.flatMap(group => {
+            picker.placeholder = this.visible.length ? "Expand a group or open a file" : "No changes recorded yet";
+            picker.items = this.visible.flatMap(group => {
                 const open = expanded.has(group.id);
                 const rows: Row[] = [{
                     label: (open ? "$(chevron-down) " : "$(chevron-right) ") + this.label(group),
                     description: group.agent, node: group
                 }];
-                if (open) for (const file of group.files) rows.push({
+                if (open) for (const file of group.files.filter(f => this.inProject(f))) rows.push({
                     label: "    $(file) " + vscode.workspace.asRelativePath(vscode.Uri.parse(file.uri)), node: file
                 });
                 return rows;
@@ -177,10 +209,11 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
         return item;
     }
     private async open(entry: Entry) {
+        if (!this.inProject(entry)) return;
         const uri = vscode.Uri.parse(entry.uri);
         const doc = await vscode.workspace.openTextDocument(uri);
         const start = doc.lineAt(Math.min(entry.line, doc.lineCount - 1)).range.start;
-        await vscode.window.showTextDocument(doc, { preview: true, selection: new vscode.Range(start, start) });
+        await vscode.window.showTextDocument(doc, { viewColumn: this.editorColumn(), preview: true, selection: new vscode.Range(start, start) });
     }
     private async collect() {
         const picks = vscode.window.tabGroups.all.flatMap(group => group.tabs.flatMap(tab => {

@@ -72,8 +72,9 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
     registerSendTo(context);
     void vscode.commands.executeCommand("setContext", "owlr.active", true);
     const log = vscode.window.createOutputChannel("Owlr AI", { log: true });
-    const playback = new Playback(log);
-    const groups = new Groups(context.workspaceState);
+    const editorColumn = (): vscode.ViewColumn | undefined => controls.editorColumn;
+    const playback = new Playback(log, editorColumn);
+    const groups = new Groups(context.workspaceState, editorColumn);
     const mark = vscode.window.createTextEditorDecorationType({
         isWholeLine: true,
         backgroundColor: new vscode.ThemeColor("diffEditor.insertedLineBackground"),
@@ -228,7 +229,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             const { doc } = target;
             clearPreview();
             const editor = event.reason === "beforeEdit" ? await playback.preview(doc)
-                : await vscode.window.showTextDocument(doc, { preview: true, preserveFocus: true });
+                : await vscode.window.showTextDocument(doc, { viewColumn: editorColumn(), preview: true, preserveFocus: true });
             if (!canReveal()) {
                 if (event.reason === "beforeEdit") await playback.closePreview(doc);
                 return;
@@ -283,7 +284,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         const choices: Choice[] = [
             mark("auto", { label: "$(sparkle) Auto", description: `one active agent at a time, switches after ${STICKY_MS / 1000}s of quiet` }),
             mark({ agent: "claude-code" }, { label: "$(account) Claude Code", description: "every session" }),
-            mark({ agent: "gemini" }, { label: "$(account) Gemini", description: "Antigravity Desktop sessions" }),
+            mark({ agent: "gemini" }, { label: "$(account) Gemini", description: "Gemini and Antigravity Desktop sessions" }),
             mark({ agent: "codex" }, { label: "$(account) Codex", description: "every session" })
         ];
         const recent = tracker.sessions();
@@ -349,6 +350,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             }
             if (!synced || doc.isDirty || !canReveal()) continue;
             if (change.expectedText !== undefined && change.expectedText !== disk) continue;
+            if (change.before !== undefined && change.before.replace(/\r\n/g, "\n") === disk) continue;
             const version = doc.version;
             const valid = () => canReveal() && folderMonitors.has(root) && !doc.isDirty && doc.version === version;
             const { ranges: lines, edits, complete } = resolveEdits(change, disk);
@@ -386,7 +388,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 continue;
             }
             // Pinned, not a preview: the next file must not replace a file the agent wrote.
-            const editor = await vscode.window.showTextDocument(doc, { preview: false, preserveFocus: true });
+            const editor = await vscode.window.showTextDocument(doc, { viewColumn: editorColumn(), preview: false, preserveFocus: true });
             await playback.closePreview(doc);
             if (!valid()) continue;
             const ranges = lines.map(([first, last]) => new vscode.Range(doc.lineAt(first).range.start, doc.lineAt(last).range.end));

@@ -2,6 +2,10 @@
     const vscode = acquireVsCodeApi();
     const byId = id => document.getElementById(id);
     const install = document.querySelector('[data-action="install"]');
+    const check = document.querySelector('[data-action="check"]');
+    const checkLabel = check.textContent;
+    const setup = document.querySelector('[data-action="setup"]');
+    const hookAction = document.querySelector('[data-action="codexHooks"]');
 
     const defaults = byId("default");
     defaults.addEventListener("change", () => {
@@ -21,7 +25,7 @@
         }
     });
 
-    function renderRows(container, rows) {
+    function renderRows(container, rows, disabledLabel) {
         const previous = new Map(Array.from(container.children, el => [el.dataset.key, el]));
         for (const [index, row] of rows.entries()) {
             let button = previous.get(row.key);
@@ -32,13 +36,14 @@
                 button.append(document.createElement("span"), document.createElement("small"));
             }
             previous.delete(row.key);
+            button.disabled = row.disabled;
             button.setAttribute("aria-pressed", String(row.selected));
             button.classList.toggle("child", row.child);
             button.classList.toggle("active", row.active);
             button.dataset.agent = row.agent || "";
             button.firstChild.textContent = row.label;
-            button.lastChild.textContent = row.session ? row.detail || "" : "";
-            button.title = [row.label, row.detail].filter(Boolean).join(" — ");
+            button.lastChild.textContent = row.disabled ? disabledLabel : row.session ? row.detail || "" : "";
+            button.title = [row.label, row.disabled ? disabledLabel : row.detail].filter(Boolean).join(" — ");
             if (container.children[index] !== button) container.insertBefore(button, container.children[index] || null);
         }
         for (const stale of previous.values()) stale.remove();
@@ -59,28 +64,60 @@
     window.addEventListener("message", ({ data }) => {
         if (!Array.isArray(data?.rows)) return;
         byId("version").textContent = "v" + data.version;
-        byId("connection").textContent = data.connection;
+        if (byId("connection").textContent !== data.connection) byId("connection").textContent = data.connection;
         byId("connection").classList.toggle("connected", data.connected);
-        byId("cli").textContent = /^\d/.test(data.cli) ? "v" + data.cli : data.cli;
+        const checking = data.pending.includes("check");
+        const updatingHooks = data.pending.includes("codexHooks");
+        const busy = checking || updatingHooks || data.pending.includes("install") || data.pending.includes("setup");
+        byId("cli").textContent = data.cli?.label || "Checking…";
+        const detail = checking ? "Checking versions…" : data.cli?.detail || "";
+        if (byId("cli-detail").textContent !== detail) byId("cli-detail").textContent = detail;
+        install.hidden = !data.cli?.action;
+        install.textContent = data.cli?.action || "";
+        install.disabled = check.disabled = setup.disabled = busy;
+        check.textContent = checking ? "Checking…" : checkLabel;
+        byId("discovery").hidden = !data.discoveryFailed;
+        const hooks = data.hooks;
+        byId("codex-hooks").hidden = !hooks;
+        if (hooks) {
+            const label = updatingHooks ? "Updating…" : hooks.label;
+            if (byId("hook-status").textContent !== label) byId("hook-status").textContent = label;
+            byId("hook-detail").hidden = !hooks.detail;
+            byId("hook-detail").textContent = hooks.detail || "";
+            byId("hook-command").hidden = !hooks.command;
+            byId("hook-command").textContent = hooks.command || "";
+            byId("hook-actions").hidden = !hooks.action;
+            hookAction.textContent = hooks.action || "";
+            hookAction.dataset.key = hooks.revision || "";
+            hookAction.disabled = busy || !hooks.action;
+        }
         watch("editor", data.editor, data.pending);
         watch("terminal", data.terminal, data.pending);
         byId("paused").hidden = data.editor;
         const modes = data.rows.filter(row => !row.session);
+        const disabledLabel = data.checkingAgents ? "Checking…" : data.discoveryFailed ? "Unavailable" : "Not detected";
         if (defaults.length !== modes.length || modes.some((row, i) => defaults.options[i].value !== row.key)) {
             defaults.replaceChildren(...modes.map(row => new Option(row.label, row.key)));
         }
+        modes.forEach((row, i) => {
+            const option = defaults.options[i];
+            option.disabled = row.disabled;
+            const label = row.disabled ? row.label + " · " + disabledLabel : row.label;
+            if (option.text !== label) option.text = label;
+        });
         defaults.value = data.defaultKey;
         defaults.disabled = data.pending.includes("default");
         byId("scope").textContent = data.inherited ? "Using default" : "Project override";
         const inherit = byId("inherit");
         inherit.hidden = data.inherited;
-        inherit.textContent = "Use default (" + defaults.selectedOptions[0].text + ")";
+        const selected = defaults.selectedOptions[0];
+        inherit.disabled = !selected || selected.disabled;
+        inherit.textContent = selected ? "Use default (" + selected.text + ")" : "Use default";
         const sessions = data.rows.filter(row => row.session);
-        const active = sessions.filter(row => row.active && !row.child).length;
+        const active = sessions.filter(row => row.active && !row.child && !row.disabled).length;
         byId("active").textContent = active ? active + " active" : "";
-        install.hidden = !data.installer;
-        renderRows(byId("modes"), modes);
-        renderRows(byId("sessions"), sessions);
+        renderRows(byId("modes"), modes, disabledLabel);
+        renderRows(byId("sessions"), sessions, disabledLabel);
     });
     // The header owl looks at the pointer and blinks now and then.
     const owl = byId("owl");
@@ -136,6 +173,6 @@
     setTimeout(blink, 1800);
 
     vscode.postMessage({ action: "ready", width: document.documentElement.clientWidth });
-    // Refresh relative ages while this view is on screen, even when no events arrive.
-    setInterval(() => { if (!document.hidden) vscode.postMessage({ action: "ready" }); }, 10000);
+    // Catch installs outside the terminal while the panel stays visible.
+    setInterval(() => { if (!document.hidden) vscode.postMessage({ action: "discover" }); }, 3000);
 })();

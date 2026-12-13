@@ -60,7 +60,7 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
     private session?: Session;
     private readonly subscriptions: vscode.Disposable[];
 
-    constructor(private readonly log: vscode.LogOutputChannel) {
+    constructor(private readonly log: vscode.LogOutputChannel, private readonly editorColumn: () => vscode.ViewColumn | undefined) {
         this.speedButton.command = "owlr.setSpeed";
         this.speedButton.tooltip = "Typing speed";
         this.pauseButton.command = "owlr.pausePlayback";
@@ -111,7 +111,7 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
         if (virtual.languageId !== doc.languageId) virtual = await vscode.languages.setTextDocumentLanguage(virtual, doc.languageId);
         // Changing language can close and reopen the same virtual URI.
         this.setFrame(uri, text);
-        return vscode.window.showTextDocument(virtual, { preview: true, preserveFocus: true });
+        return vscode.window.showTextDocument(virtual, { viewColumn: this.editorColumn(), preview: true, preserveFocus: true });
     }
     preview(doc: vscode.TextDocument) { return this.open(doc, doc.getText().replace(/\r\n/g, "\n")); }
 

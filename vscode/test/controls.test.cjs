@@ -16,6 +16,10 @@ Module._load = function(id, ...args) {
     return load.call(this, id, ...args);
 };
 const { controlRows, targetKey, Controls, narrowPanel, panelWidth } = require("../out/controls");
+const cliStatus = require("../out/cli-status");
+const codexHooks = require("../out/codex-hooks");
+vscode.workspace.onDidChangeWorkspaceFolders = () => ({ dispose() {} });
+vscode.workspace.isTrusted = true;
 const { OwlStatus, wakeFrames, lookFrames } = require("../out/startup");
 Module._load = load;
 
@@ -83,11 +87,22 @@ test("the status label opens one right-hand panel and reflects only the selected
     t.mock.method(vscode.workspace, "getConfiguration", () => ({ ...config, get: () => "on" }));
     const status = { show() {} }, commands = {}, panels = [], messages = [], executed = [];
     const disposable = { dispose() {} };
+    let focus, terminal, detected = new Set(["codex"]);
+    const discover = t.mock.method(cliStatus, "discoverAgents", async () => detected);
+    const hooks = t.mock.method(codexHooks, "inspectHooks", async () => ({ label: "Disabled", action: "Enable all", revision: "seen" }));
+    const enable = t.mock.method(codexHooks, "enableHooks", async () => {
+        hooks.mock.mockImplementation(async () => ({ label: "Enabled · 5/5" }));
+    });
+    const inspect = t.mock.method(cliStatus, "inspectCli", async () => ({
+        label: "Bundled v0.1.4", detail: "Global CLI not installed.", action: "Install CLI Globally"
+    }));
     vscode.commands = {
         registerCommand(id, callback) { commands[id] = callback; return disposable; },
         executeCommand(id) { executed.push(id); }
     };
     vscode.window = {
+        onDidChangeWindowState(fn) { focus = fn; return disposable; },
+        onDidEndTerminalShellExecution(fn) { terminal = fn; return disposable; },
         createStatusBarItem: () => status,
         createWebviewPanel(type, title, column, options) {
             assert.equal(column.viewColumn, vscode.ViewColumn.Beside);
@@ -102,7 +117,6 @@ test("the status label opens one right-hand panel and reflects only the selected
             return view;
         }
     };
-    t.mock.method(Controls.prototype, "checkCli", function() { this.cli = "0.1.3"; });
     const selected = [];
     const controls = new Controls({ extension: { packageJSON: { version: "1" } }, extensionUri: "root",
         extensionPath: "test", subscriptions: [] }, () => [
@@ -110,6 +124,8 @@ test("the status label opens one right-hand panel and reflects only the selected
             { label: "Session", target: { agent: "codex", session: "s" } }
         ], target => selected.push(target), new OwlStatus(), enabled => switches.push(["editor", enabled]));
     const state = { defaultTarget: "auto", inherited: true, starting: false, connected: 1, folders: 2, editor: false, current: "auto", name: "Auto" };
+    await new Promise(setImmediate);
+    assert.equal(discover.mock.callCount(), 0);
     controls.update({ ...state, starting: true });
     assert.equal(status.text, "$(owlr-owl)");
     controls.update(state);
@@ -119,7 +135,14 @@ test("the status label opens one right-hand panel and reflects only the selected
     assert.equal(panels.length, 0);
     commands[status.command]();
     const web = panels[0].webview;
-    web.receive({ action: "ready" });
+    await web.receive({ action: "ready" });
+    assert.equal(messages.at(-1).hooks.action, "Enable all");
+    await web.receive({ action: "codexHooks", key: "stale" });
+    assert.equal(enable.mock.callCount(), 0);
+    await web.receive({ action: "codexHooks", key: "seen" });
+    assert.equal(enable.mock.callCount(), 1);
+    assert.equal(messages.at(-1).hooks.label, "Enabled · 5/5");
+    assert.equal(messages.at(-1).cli.action, "Install CLI Globally");
     assert.equal(messages[0].connection, "1/2 folders connected");
     assert.equal(messages[0].editor, false);
     assert.equal(messages[0].terminal, true);
@@ -146,6 +169,37 @@ test("the status label opens one right-hand panel and reflects only the selected
     assert.deepEqual(messages.at(-1).pending, []);
     web.receive({ action: "workbench.action.closeWindow" });
     assert.deepEqual(executed, []);
+    await web.receive({ action: "install" });
+    assert.deepEqual(executed, ["owlr.installCli"]);
+    inspect.mock.mockImplementation(async () => ({ label: "Global v0.1.4", detail: "Up to date" }));
+    await web.receive({ action: "check" });
+    assert.equal(messages.at(-1).cli.detail, "Up to date");
+    await web.receive({ action: "install" });
+    assert.deepEqual(executed, ["owlr.installCli"]);
+
+    detected = new Set();
+    await web.receive({ action: "discover" });
+    assert.equal(messages.at(-1).hooks, undefined);
+    assert.deepEqual(messages.at(-1).rows.map(row => row.disabled), [false, true, true]);
+    await web.receive({ action: "follow", key: messages[0].rows[2].key });
+    await web.receive({ action: "default", key: messages[0].rows[1].key });
+    assert.equal(selected.length, 2);
+    assert.equal(updates.length, 1);
+    detected = new Set(["codex"]);
+    terminal();
+    await new Promise(setImmediate);
+    assert.deepEqual(messages.at(-1).rows.map(row => row.disabled), [false, false, false]);
+    detected = undefined;
+    focus({ focused: true });
+    await new Promise(setImmediate);
+    assert.equal(messages.at(-1).discoveryFailed, true);
+    assert.equal(messages.at(-1).rows[1].disabled, true);
+    const scans = discover.mock.callCount();
+    panels[0].visible = false;
+    await web.receive({ action: "discover" });
+    terminal();
+    assert.equal(discover.mock.callCount(), scans);
+    panels[0].visible = true;
     commands["owlr.showControls"]();
     assert.equal(panels.length, 1);
     assert.equal(panels[0].reveal.mock.callCount(), 1);
@@ -169,23 +223,26 @@ test("the status label opens one right-hand panel and reflects only the selected
 });
 
 test("a panel that splits a single editor opens narrow, once", async t => {
-    const layouts = [], groups = [{}];
+    const layouts = [], groups = [{ viewColumn: 1 }];
     vscode.commands = {
         registerCommand(id, callback) { this[id] = callback; return { dispose() {} }; },
         executeCommand(id, layout) { if (id === "vscode.setEditorLayout") layouts.push(layout); }
     };
     let receive;
     vscode.window = {
+        onDidChangeWindowState: () => ({ dispose() {} }),
+        onDidEndTerminalShellExecution: () => ({ dispose() {} }),
         createStatusBarItem: () => ({ show() {} }),
-        tabGroups: { get all() { return groups; } },
+        tabGroups: { get all() { return groups; }, activeTabGroup: groups[0] },
         createWebviewPanel() {
-            setImmediate(() => groups.push({}));
+            setImmediate(() => groups.push({ viewColumn: 2 }));
             return { visible: true, viewColumn: 2, onDidChangeViewState: () => ({ dispose() {} }), onDidDispose() {},
                 webview: { asWebviewUri: uri => uri, onDidReceiveMessage(fn) { receive = fn; return { dispose() {} }; }, postMessage() {} } };
         }
     };
     t.mock.method(Controls.prototype, "checkCli", () => {});
-    new Controls({ extension: { packageJSON: { version: "1" } }, extensionUri: "root", extensionPath: "test", subscriptions: [] },
+    t.mock.method(cliStatus, "discoverAgents", async () => new Set());
+    const controls = new Controls({ extension: { packageJSON: { version: "1" } }, extensionUri: "root", extensionPath: "test", subscriptions: [] },
         () => [], () => {}, { ready() {} }, () => {});
     vscode.commands["owlr.toggleControls"]();
     await new Promise(setImmediate);
@@ -195,6 +252,30 @@ test("a panel that splits a single editor opens narrow, once", async t => {
     await narrowPanel(panelWidth);
     await narrowPanel("wide");
     assert.equal(layouts.length, 1);
+    vscode.window.tabGroups.activeTabGroup = groups[1];
+    assert.equal(controls.editorColumn, 1);
+});
+
+test("live files avoid the Owlr split after focus changes, moves and closing the original editor", () => {
+    const controls = Object.create(Controls.prototype);
+    const first = { viewColumn: 1 }, source = { viewColumn: 2 }, panel = { viewColumn: 3 };
+    const tabs = { activeTabGroup: panel, all: [first, source, panel] };
+    vscode.window = { tabGroups: tabs };
+    assert.equal(controls.editorColumn, undefined);
+    controls.sourceGroup = source;
+    controls.view = { viewColumn: 3 };
+    assert.equal(controls.editorColumn, 2);
+    tabs.activeTabGroup = first;
+    assert.equal(controls.editorColumn, 1);
+    tabs.activeTabGroup = panel;
+    panel.viewColumn = controls.view.viewColumn = 1;
+    first.viewColumn = 2;
+    source.viewColumn = 3;
+    assert.equal(controls.editorColumn, 3);
+    tabs.all = [panel, first];
+    assert.equal(controls.editorColumn, 2);
+    tabs.all = [panel];
+    assert.equal(controls.editorColumn, vscode.ViewColumn.Beside);
 });
 
 test("panel distinguishes a whole session, its active child and a custom provider", () => {
@@ -216,6 +297,7 @@ test("selection resolves the displayed key against the current list and ignores 
     const selected = [];
     const a = { agent: "codex", session: "a" }, b = { agent: "codex", session: "b" };
     const controls = Object.create(Controls.prototype);
+    controls.agents = new Set(["codex"]);
     controls.select = target => selected.push(target);
     controls.choices = () => [{ target: b }, { target: a }];
     await controls.followKey(targetKey(a));

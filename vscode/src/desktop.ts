@@ -1,8 +1,7 @@
 import * as path from "node:path";
-import { homedir } from "node:os";
 import { existsSync } from "node:fs";
 import * as vscode from "vscode";
-import { installedCli } from "./cli";
+import { codexHome, fileKey, owlrCommand } from "./codex-hooks";
 import { CodexConnection } from "./codex-client";
 import { CodexThread } from "./codex-origin";
 import { desktopUpdate, FileChange } from "./patch";
@@ -16,21 +15,26 @@ type DesktopItem = {
 type Hook = { command?: string; enabled: boolean; trustStatus: string; sourcePath: string; eventName: string };
 const windowMs = 12000;
 
-function fileKey(file: string) {
-    const absolute = path.resolve(file);
-    return process.platform === "win32" ? path.toNamespacedPath(absolute).toLowerCase() : absolute;
+// A response may include messages from adjacent turns or a later follow-up.
+// Without a matching prompt the group keeps its file-based title.
+export function editTitle(items: DesktopItem[], turnId: string, editedAt: number) {
+    const texts = items.filter(row => row.turnId === turnId && row.item.type === "userMessage"
+        && (row.completedAtMs === null || row.completedAtMs <= editedAt))
+        .flatMap(row => row.item.content ?? []).filter(c => c.type === "text")
+        .map(c => c.text?.trim()).map(text => {
+            // Desktop places attachment metadata before the actual request.
+            if (!text || !/^# Files (?:mentioned|pasted) by the user:/i.test(text)) return text;
+            return text.split(/^##? My request:\s*$/im)[1]?.trim();
+        });
+    const title = texts.filter(t => t && !/^(?:# AGENTS\.md|<environment_context>|<INSTRUCTIONS>)/i.test(t)).pop()
+        ?.split(/\r?\n|[.!?](?:\s|$)/, 1)[0].replace(/^ok(?:ay)?[,!]?\s+/i, "").trim();
+    return title && title.length > 72 ? title.slice(0, 71) + "…" : title;
 }
 
 export function approvedHook(hook: Hook, files: string[]) {
     if (!hook.enabled || hook.trustStatus !== "trusted" || hook.eventName !== "postToolUse"
         || !hook.command || !hook.sourcePath || !files.some(file => fileKey(file) === fileKey(hook.sourcePath))) return false;
-    const suffix = " hook --agent codex --editor";
-    if (!hook.command.endsWith(suffix)) return false;
-    const program = hook.command.slice(0, -suffix.length);
-    if (program === "owlr") return true;
-    const installed = installedCli();
-    const exe = process.platform === "win32" ? installed.replaceAll("\\", "/") : installed;
-    return program === exe || program === `"${exe}"` || program === `'${exe.replaceAll("'", "'\\''")}'`;
+    return owlrCommand(hook.command);
 }
 
 export function followDesktop(folder: vscode.WorkspaceFolder, root: string, client: CodexConnection, following: () => boolean,
@@ -39,7 +43,7 @@ export function followDesktop(folder: vscode.WorkspaceFolder, root: string, clie
     // File notifications only wake the reader. A completed Codex item supplies attribution and lines.
     // Watching every file is only useful while the workspace has Codex hooks: a build
     // writing thousands of files would otherwise wake this extension for nothing.
-    const home = process.env.CODEX_HOME || path.join(homedir(), ".codex");
+    const home = codexHome;
     const files = [path.join(root, ".codex/hooks.json"), path.join(home, "hooks.json")];
     const hooksWatchers = [new vscode.RelativePattern(folder, ".codex/hooks.json"), new vscode.RelativePattern(home, "hooks.json")]
         .map(pattern => vscode.workspace.createFileSystemWatcher(pattern, false, true, false));
@@ -141,7 +145,9 @@ export function followDesktop(folder: vscode.WorkspaceFolder, root: string, clie
                         if (item.type !== "fileChange" || item.status !== "completed") continue;
                         for (const c of item.changes ?? []) {
                             if (c.kind.type === "delete") continue;
-                            const file = path.resolve(thread.cwd ?? root, c.kind.move_path || c.path);
+                            const target = c.kind.move_path || c.path;
+                            if (!path.isAbsolute(target) && (!thread.cwd || !path.isAbsolute(thread.cwd))) continue;
+                            const file = path.resolve(thread.cwd ?? "", target);
                             const key = fileKey(file);
                             const observed = observations.get(key);
                             if (observed === undefined || completedAtMs < observed - 1500) continue;
@@ -154,17 +160,8 @@ export function followDesktop(folder: vscode.WorkspaceFolder, root: string, clie
                                 const first = await client.request<{ data: DesktopItem[] }>("thread/items/list", {
                                     threadId: thread.id, turnId, sortDirection: "asc", limit: 8, deferOutput: {}
                                 }).catch(() => undefined);
-                                const texts = first?.data.filter(row => row.item.type === "userMessage")
-                                    .flatMap(row => row.item.content ?? []).filter(c => c.type === "text")
-                                    .map(c => c.text?.trim()).map(text => {
-                                        // Desktop places attachment metadata before the actual request.
-                                        if (!text || !/^# Files (?:mentioned|pasted) by the user:/i.test(text)) return text;
-                                        return text.split(/^##? My request:\s*$/im)[1]?.trim();
-                                    });
-                                const title = texts?.filter(t => t && !/^(?:# AGENTS\.md|<environment_context>|<INSTRUCTIONS>)/i.test(t)).pop()
-                                    ?.split(/\r?\n|[.!?](?:\s|$)/, 1)[0].replace(/^ok(?:ay)?[,!]?\s+/i, "").trim();
                                 if (titles.size >= 100) titles.delete(titles.keys().next().value!);
-                                titles.set(group, title && title.length > 72 ? title.slice(0, 71) + "…" : title);
+                                titles.set(group, editTitle(first?.data ?? [], turnId, completedAtMs));
                             }
                             if (disposed || !following()) return;
                             if (!await accept(thread, file, group, titles.get(group)) || disposed || !following()) continue;

@@ -1,8 +1,12 @@
 import * as vscode from "vscode";
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { bundledInstaller, resolveCli } from "./cli";
-import { FollowTarget, sameTarget } from "./follow";
+import { unwatchFile, watchFile } from "node:fs";
+import * as path from "node:path";
+import { CodexConnection } from "./codex-client";
+import { codexHome, enableHooks, HookStatus, inspectHooks } from "./codex-hooks";
+import { bundledCli, installedCli, resolveCli } from "./cli";
+import { CliStatus, discoverAgents, inspectCli } from "./cli-status";
+import { FollowTarget, names, sameTarget } from "./follow";
 import { watchSetting } from "./watch";
 import type { OwlStatus } from "./startup";
 
@@ -14,6 +18,7 @@ type State = {
 
 const showControls = "owlr.showControls";
 export const toggleControls = "owlr.toggleControls";
+const cliActions = ["install", "setup", "check", "codexHooks"];
 const actions = new Map([
     ["setup", "owlr.setup"], ["install", "owlr.installCli"], ["map", "owlr.showMap"],
     ["settings", "workbench.action.openSettings"]
@@ -35,12 +40,17 @@ export function targetKey(target: FollowTarget) {
     return Buffer.from(JSON.stringify(target)).toString("base64url");
 }
 
-export function controlRows(choices: Choice[], current: FollowTarget) {
+// Custom agents register through their own hooks and have no known executable.
+function available(target: FollowTarget, agents?: ReadonlySet<string>) {
+    return typeof target === "string" || !Object.hasOwn(names, target.agent) || !!agents?.has(target.agent);
+}
+
+export function controlRows(choices: Choice[], current: FollowTarget, agents?: ReadonlySet<string>) {
     return choices.flatMap(({ target, label, description }) => {
         if (!target) return [];
         const session = typeof target === "object" && !!target.session;
         return [{
-            key: targetKey(target), selected: sameTarget(target, current),
+            key: targetKey(target), selected: sameTarget(target, current), disabled: !available(target, agents),
             label: label.replace(/^(?:\s*\$\([\w-]+\) )+/, ""),
             detail: description?.replace(/^Current(?: · |$)/, ""),
             session, child: session && !!target.subagent, active: /^(?:\s*\$\(arrow-small-right\) )?\$\(circle-filled\)/.test(label),
@@ -69,11 +79,18 @@ function connection(state: State) {
 
 export class Controls {
     private view?: vscode.WebviewPanel;
+    private sourceGroup?: vscode.TabGroup;
     private state?: State;
-    private cli = "Checking…";
+    private cli?: CliStatus;
+    private checkId = 0;
+    private agents?: ReadonlySet<string>;
+    private readonly codex = new CodexConnection();
+    private hooks?: HookStatus;
+    private hookCheck = 0;
+    private scanning?: Promise<void>;
+    private discoveryFailed = false;
     private terminal = true;
     private readonly version: string;
-    private readonly installer: boolean;
     private readonly terminalWatch: ReturnType<typeof watchSetting>;
     private readonly pending = new Set<string>();
 
@@ -81,37 +98,82 @@ export class Controls {
         private select: (target: FollowTarget | undefined) => Promise<void>, private status: OwlStatus,
         private setEditorWatch: (enabled: boolean) => Promise<void>) {
         this.version = context.extension.packageJSON.version;
-        this.installer = !!bundledInstaller(context.extensionPath);
         this.terminalWatch = watchSetting("terminal", enabled => { this.terminal = enabled; this.render(); });
-        context.subscriptions.push(this.terminalWatch, { dispose: () => this.view?.dispose() },
+        context.subscriptions.push(this.codex, this.terminalWatch, { dispose: () => this.view?.dispose() },
             vscode.commands.registerCommand(showControls, () => this.show()),
             vscode.commands.registerCommand(toggleControls, () => this.toggle()));
-        this.checkCli();
+        void this.checkCli();
     }
 
-    checkCli() {
-        const file = resolveCli(this.context.extensionPath);
-        execFile(file, ["--version"], { windowsHide: true, timeout: 5000, maxBuffer: 1024 }, (err, stdout) => {
-            if (file !== resolveCli(this.context.extensionPath)) return;
-            this.cli = err ? "Unavailable" : stdout.trim().replace(/^owlr\s+/, "");
-            this.render();
-        });
+    async checkCli() {
+        const id = ++this.checkId;
+        const cli = await inspectCli(this.context.extensionPath);
+        if (id !== this.checkId) return;
+        this.cli = cli;
+        this.render();
+    }
+
+    private roots() {
+        return (vscode.workspace.workspaceFolders ?? []).filter(f => f.uri.scheme === "file").map(f => f.uri.fsPath);
+    }
+
+    private async checkHooks() {
+        if (!this.view?.visible || !this.agents?.has("codex")) return;
+        const id = ++this.hookCheck;
+        const hooks = await inspectHooks(this.codex, this.roots());
+        if (id !== this.hookCheck) return;
+        this.hooks = hooks;
+        this.send();
+    }
+
+    private scanAgents(refreshHooks = false) {
+        if (!this.view?.visible) return;
+        this.scanning ??= discoverAgents(this.context.extensionPath).then(agents => {
+            const appeared = !this.agents?.has("codex") && agents?.has("codex");
+            this.agents = agents;
+            if (!agents?.has("codex")) { this.hookCheck++; this.hooks = undefined; }
+            this.discoveryFailed = !agents;
+            this.send();
+            if (appeared || refreshHooks) return this.checkHooks();
+        }).finally(() => { this.scanning = undefined; });
+        return this.scanning;
+    }
+
+    private refreshPanel() {
+        if (this.view?.visible) return Promise.all([this.checkCli(), this.scanAgents(true)]);
+    }
+
+    private choice(key: unknown) {
+        return this.choices().find(row => row.target && targetKey(row.target) === key && available(row.target, this.agents))?.target;
     }
 
     private followKey(key: unknown) {
-        const item = this.choices().find(row => row.target && targetKey(row.target) === key);
-        if (item?.target) return this.select(item.target);
+        const target = this.choice(key);
+        if (target) return this.select(target);
     }
 
     private async handleAction(action: unknown, key: unknown, enabled: unknown) {
         if (typeof action !== "string" || this.pending.has(action)) return;
+        if (cliActions.includes(action) && cliActions.some(a => this.pending.has(a))) return;
         if (action !== "follow" && action !== "inherit") this.pending.add(action);
         try {
             if (action === "follow") return await this.followKey(key);
-            if (action === "inherit") return await this.select(undefined);
+            if (action === "inherit" && this.state && available(this.state.defaultTarget, this.agents)) return await this.select(undefined);
+            if (action === "check") {
+                this.send();
+                return await this.refreshPanel();
+            }
+            if (action === "codexHooks") {
+                if (!this.view?.visible || !vscode.workspace.isTrusted || !this.agents?.has("codex")
+                    || typeof key !== "string" || !this.hooks?.action || this.hooks.revision !== key) return;
+                this.send();
+                try { await enableHooks(this.codex, this.roots(), key); }
+                finally { await this.checkHooks(); }
+                return;
+            }
             if (action === "default") {
                 this.send();
-                const target = this.choices().find(row => row.target && targetKey(row.target) === key)?.target;
+                const target = this.choice(key);
                 if (!target || (typeof target === "object" && (target.session || target.subagent))) return;
                 const value = typeof target === "string" ? target : "agent:" + target.agent;
                 return await vscode.workspace.getConfiguration("owlr").update("defaultFollow", value, vscode.ConfigurationTarget.Global);
@@ -123,8 +185,9 @@ export class Controls {
                 return await this.terminalWatch.set(resolveCli(this.context.extensionPath), enabled);
             }
             const command = actions.get(action);
-            if (!command || (action === "install" && !this.installer)) return;
+            if (!command || (action === "install" && !this.cli?.action)) return;
             if (action === "settings") return await vscode.commands.executeCommand(command, "@ext:JJordan0C.owlr");
+            this.send();
             return await vscode.commands.executeCommand(command);
         } catch (error) {
             void vscode.window.showErrorMessage(`Owlr AI: ${error instanceof Error ? error.message : String(error)}`);
@@ -142,7 +205,7 @@ export class Controls {
     private render() {
         const s = this.state;
         if (!s) return;
-        if (!s.starting && this.cli !== "Checking…") this.status.ready(s.name);
+        if (!s.starting && this.cli) this.status.ready(s.name);
         this.send();
     }
 
@@ -151,9 +214,11 @@ export class Controls {
         if (!this.view?.visible || !s) return;
         void this.view.webview.postMessage({
             version: this.version, cli: this.cli, connection: connection(s), connected: !!s.connected,
-            editor: s.editor, terminal: this.terminal, installer: this.installer,
+            editor: s.editor, terminal: this.terminal, discoveryFailed: this.discoveryFailed,
+            checkingAgents: !this.agents && !this.discoveryFailed,
+            hooks: this.agents?.has("codex") ? this.hooks ?? { label: "Checking…" } : undefined,
             defaultKey: targetKey(s.defaultTarget), inherited: s.inherited, pending: [...this.pending],
-            rows: controlRows(this.choices(), s.current)
+            rows: controlRows(this.choices(), s.current, this.agents)
         });
     }
 
@@ -162,6 +227,18 @@ export class Controls {
     private toggle() {
         if (this.view?.visible) this.view.dispose();
         else this.show();
+    }
+
+    // preserveFocus alone still opens the document in the focused webview's group.
+    // Resolve the group at each reveal because VS Code renumbers columns on moves.
+    get editorColumn(): vscode.ViewColumn | undefined {
+        if (!this.view) return;
+        const { activeTabGroup, all } = vscode.window.tabGroups;
+        const panel = this.view.viewColumn ?? (this.view.active ? activeTabGroup.viewColumn : undefined);
+        if (activeTabGroup.viewColumn !== panel) return activeTabGroup.viewColumn;
+        const others = all.filter(group => group.viewColumn !== panel);
+        return (others.find(group => group === this.sourceGroup) ?? others[0])?.viewColumn
+            ?? vscode.ViewColumn.Beside;
     }
 
     private show() {
@@ -173,6 +250,7 @@ export class Controls {
         const media = vscode.Uri.joinPath(this.context.extensionUri, "media");
         const groups = () => vscode.window.tabGroups?.all.length ?? 0;
         const before = groups();
+        this.sourceGroup = vscode.window.tabGroups?.activeTabGroup;
         const view = vscode.window.createWebviewPanel("owlr.controls", "Owlr AI",
             { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
             { enableScripts: true, localResourceRoots: [media] });
@@ -191,15 +269,41 @@ export class Controls {
                     narrow = false;
                     if (groups() === 2 && view.viewColumn === vscode.ViewColumn.Two) void narrowPanel(message.width);
                 }
-                return this.send();
+                this.send();
+                return this.refreshPanel();
             }
+            if (message?.action === "discover") return this.scanAgents();
             return this.handleAction(message?.action, message?.key, message?.enabled);
         });
-        const visibility = view.onDidChangeViewState(() => this.send());
+        const visibility = view.onDidChangeViewState(() => {
+            if (view.visible) void this.refreshPanel();
+        });
+        const focus = vscode.window.onDidChangeWindowState(state => {
+            if (state.focused) void this.refreshPanel();
+        });
+        const terminal = vscode.window.onDidEndTerminalShellExecution(() => { void this.scanAgents(); });
+        // A global install may also be replaced atomically by another window or Cargo.
+        const installed = installedCli();
+        const refreshHooks = () => { if (!this.pending.has("codexHooks")) void this.checkHooks(); };
+        const changed = () => { if (view.visible) { void this.checkCli(); refreshHooks(); } };
+        watchFile(installed, { interval: 1000, persistent: false }, changed);
+        const configs = ["config.toml", "hooks.json"].map(file => path.join(codexHome, file));
+        for (const file of configs) watchFile(file, { interval: 1000, persistent: false }, refreshHooks);
+        const folders = vscode.workspace.onDidChangeWorkspaceFolders(refreshHooks);
         view.onDidDispose(() => {
+            this.hookCheck++;
+            this.hooks = undefined;
+            folders.dispose();
+            for (const file of configs) unwatchFile(file, refreshHooks);
+            unwatchFile(installed, changed);
             receive.dispose();
             visibility.dispose();
-            if (this.view === view) this.view = undefined;
+            focus.dispose();
+            terminal.dispose();
+            if (this.view === view) {
+                this.view = undefined;
+                this.sourceGroup = undefined;
+            }
         });
         web.html = `<!doctype html><html lang="en"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -209,20 +313,31 @@ export class Controls {
 <header>${owlMarkup}
 <h1>Owlr AI</h1><span id="version"></span></header>
 <div id="connection" role="status"></div>
-<dl><dt>CLI</dt><dd id="cli"></dd></dl>
+<dl><dt>CLI</dt><dd id="cli">Checking…</dd></dl>
+<div id="cli-detail" role="status"></div>
+<div class="cli-actions">
+<button data-action="install" hidden>Install CLI Globally</button>
+<button data-action="check">${bundledCli(this.context.extensionPath) ? "Check for Updates" : "Check CLI"}</button>
+</div>
 <section><h2>All projects</h2>
 <div class="setting"><label for="default">Default follow</label><select id="default" disabled></select></div>
 <div class="setting"><span id="editor-label">Editor watch</span><button role="switch" aria-checked="false" aria-labelledby="editor-label" id="editor" data-action="editor" disabled></button></div>
 <div class="setting"><span id="terminal-label">Terminal watch</span><button role="switch" aria-checked="false" aria-labelledby="terminal-label" id="terminal" data-action="terminal" disabled></button></div>
+<div id="codex-hooks" hidden>
+<div class="setting">Codex hooks<span id="hook-status" role="status"></span></div>
+<p id="hook-detail" hidden></p>
+<code id="hook-command" hidden></code>
+<div class="cli-actions" id="hook-actions" hidden><button data-action="codexHooks"></button></div>
+</div>
 </section>
 <section><h2>This project <span id="scope"></span></h2>
+<p id="discovery" hidden>Agent detection unavailable. Check that the CLI supports <code>owlr agents --json</code>.</p>
 <button id="inherit" data-action="inherit" hidden>Use default</button>
 <p id="paused" hidden>Editor watch is off. Your follow choice is saved.</p>
 <div id="modes"></div></section>
 <section><h2>Sessions <span id="active"></span></h2><div id="sessions"></div></section>
 <nav aria-label="Owlr tools">
 <button data-action="setup"><svg viewBox="0 0 24 24"><path d="M12 14H5a3 3 0 0 0-3 3v3M16 17h6m-3-3v6"/><circle cx="9" cy="7" r="4"/></svg>Set Up Agents</button>
-<button data-action="install" hidden><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Install CLI Globally</button>
 <button data-action="map"><svg viewBox="0 0 24 24"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15m6-12v15"/></svg>Project Map</button>
 <button data-action="settings"><svg viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>Settings</button>
 </nav></main>

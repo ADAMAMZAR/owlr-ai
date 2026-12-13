@@ -2,6 +2,9 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { installedCli, resolveCli, bundledInstaller } = require("../out/cli");
+const { inspectCli, discoverAgents } = require("../out/cli-status");
+const fs = require("node:fs/promises");
+const os = require("node:os");
 
 function host(platform, files, env = {}) {
     const home = platform === "win32" ? "C:\\Users\\me" : "/home/me";
@@ -51,3 +54,46 @@ for (const platform of ["darwin", "linux"]) test(platform + " runs the bundle an
     assert.equal(bundledInstaller(ext, host(platform, [])), undefined);
     assert.equal(installedCli(host(platform, [], { CARGO_HOME: "." })), installedCli(fresh));
 });
+
+test("the panel compares CLI versions and offers install, update or repair only when needed", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "owlr-versions-"));
+    const original = process.env.CARGO_HOME;
+    process.env.CARGO_HOME = path.join(root, "cargo");
+    t.after(async () => {
+        if (original === undefined) delete process.env.CARGO_HOME;
+        else process.env.CARGO_HOME = original;
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const installed = installedCli();
+    const bundle = path.join(root, "bin", path.basename(installed));
+    const check = current => inspectCli(root, async file => file === bundle ? "0.1.10" : current);
+    assert.equal((await check("0.1.2")).action, undefined);
+    await fs.mkdir(path.dirname(bundle));
+    await fs.writeFile(bundle, "");
+    if (process.platform === "win32") await fs.writeFile(path.join(root, "bin", "owlr-setup.exe"), "");
+    assert.equal((await check()).action, "Install CLI Globally");
+    await fs.mkdir(path.dirname(installed), { recursive: true });
+    await fs.writeFile(installed, "");
+    assert.equal((await check()).action, "Reinstall CLI");
+    assert.equal((await check("0.1.9")).action, "Update CLI");
+    assert.equal((await check("0.1.10-beta.1")).action, "Update CLI");
+    assert.equal((await check("0.1.10")).detail, "Up to date");
+    assert.equal((await check("0.2.0")).action, undefined);
+});
+
+test("CLI discovery maps Desktop to Gemini and distinguishes an empty result from errors",
+    { skip: process.platform === "win32" }, async t => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), "owlr-agents-"));
+        t.after(() => fs.rm(root, { recursive: true, force: true }));
+        await fs.mkdir(path.join(root, "bin"));
+        const scan = async output => {
+            await fs.writeFile(path.join(root, "bin", "owlr"),
+                "#!/bin/sh\n[ \"$*\" = 'agents --json' ] || exit 1\necho '" + output + "'\n", { mode: 0o755 });
+            return discoverAgents(root);
+        };
+        assert.deepEqual(await scan('{"agents":["antigravity","claude-code"]}'), new Set(["gemini", "claude-code"]));
+        assert.deepEqual(await scan('{"agents":["gemini"]}'), new Set(["gemini"]));
+        assert.deepEqual(await scan('{"agents":[]}'), new Set());
+        assert.equal(await scan('{"agents":[42]}'), undefined);
+        assert.equal(await scan("unknown command"), undefined);
+    });

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Last AI Changes** filters saved groups and files to the open workspace
+  folders and uses the Codex prompt from the turn that made the edit.
+- The Owlr panel disables undetected agents and picks up installations and
+  removals while it is open. Run `owlr agents --json` to see what the CLI found.
+- Install the global CLI from the panel after dismissing setup, or choose
+  **Check for Updates** to compare it with the bundled CLI and install a
+  newer copy.
+- Check the status of Owlr’s five Codex hooks in **All projects** and
+  re-enable them together. Review new hooks before approving them.
+- Live previews, replays and files opened from **Last AI Changes** stay in
+  the code editor when the Owlr panel has focus.
+
 ## 0.1.24 - 2026-12-13
 
 ### Added

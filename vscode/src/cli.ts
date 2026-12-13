@@ -27,12 +27,16 @@ export function installedCli(host: Host = local) {
     return path.join(cargo, "bin", executable(host));
 }
 
+export function bundledCli(extensionPath: string, host: Host = local) {
+    const file = path.join(extensionPath, "bin", executable(host));
+    return host.exists(file) ? file : undefined;
+}
+
 /** The CLI the extension runs: the installed one, else the copy bundled with the extension, else PATH. */
 export function resolveCli(extensionPath: string, host: Host = local) {
     const installed = installedCli(host);
     if (host.exists(installed)) return installed;
-    const bundled = path.join(extensionPath, "bin", executable(host));
-    return host.exists(bundled) ? bundled : executable(host);
+    return bundledCli(extensionPath, host) ?? executable(host);
 }
 
 /** Windows has a dedicated installer. macOS and Linux install the bundled binary directly. */

@@ -43,6 +43,17 @@ or run **Owlr AI: Show Controls** to open the panel beside your code. Check the
 connection, CLI version and watch settings, switch agents, follow sessions and
 subagents, open setup or view the project map.
 
+If you skipped setup, choose **Install CLI Globally** in the panel. On
+native packages, **Check for Updates** compares your global CLI with the
+bundled version offline. Choose **Update CLI** when a newer copy is available.
+The panel detects new agents without a reload and keeps undetected agents
+disabled. **Last AI Changes** only lists edits in your open project folders.
+
+**All projects → Codex hooks** shows how many of Owlr’s five hooks are
+enabled and trusted. Choose **Enable all** to reactivate approved hooks.
+For new hooks, review the command and events before choosing **Trust &
+enable all**.
+
 Under **All projects**, choose **Auto**, a provider or **Off** (initially
 **Off**) as the default. Switch **Editor watch** and **Terminal watch** on
 or off independently for your user account. Your last choice under **This

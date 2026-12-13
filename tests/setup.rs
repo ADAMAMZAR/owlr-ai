@@ -31,6 +31,29 @@ fn owlr(root: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn agent_discovery_reports_executables_without_installing_hooks() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let bin = root.join("test-bin");
+    fs::create_dir(&bin).unwrap();
+    for name in ["gemini", "antigravity"] {
+        let exe = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        fs::copy(env!("CARGO_BIN_EXE_owlr"), exe).unwrap();
+    }
+
+    let result = owlr(root, &["agents", "--json"]);
+    assert!(result.status.success());
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(
+        report,
+        json!({"agents": ["claude-code", "codex", "antigravity", "gemini"]})
+    );
+    assert!(!root.join("claude").exists());
+    assert!(!root.join("codex").exists());
+    assert!(!root.join(".gemini").exists());
+}
+
+#[test]
 fn init_merges_both_user_configs_and_is_repeatable() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

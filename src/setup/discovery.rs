@@ -20,6 +20,13 @@ pub(super) const IDE: Agent = Agent {
     name: "Antigravity IDE",
     binary: "antigravity-ide",
 };
+// The standalone CLI can supply Gemini events through custom hooks. Only
+// Antigravity Desktop has a Gemini setup recipe in the wizard.
+pub(super) const GEMINI: Agent = Agent {
+    id: "gemini",
+    name: "Gemini CLI",
+    binary: "gemini",
+};
 pub(super) const AGENTS: [Agent; 3] = [
     Agent {
         id: "claude-code",

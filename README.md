@@ -18,8 +18,9 @@ every prompt becomes one group of changes you can review later.
 - **Live replay.** Each edit is replayed in VS Code with a caret tagged with
   the agent's name: orange for Claude Code, blue for Codex. Pause it, speed it
   up or skip to the result.
-- **One prompt, one group.** The **Last AI Changes** view files every change under its
-  session and prompt, then links each group to the commit that contains it.
+- **One prompt, one group.** **Last AI Changes** shows prompts that changed
+  files in the open project folders. Each group links to the commit that
+  contains its changes.
 - **Agent commands you can see.** `owlr run` executes the agent's shell
   commands in a visible terminal tab, in VS Code or in Windows Terminal when
   the editor is closed, and returns the exit code to the agent.
@@ -356,6 +357,7 @@ another program consumes the output.
 | --- | --- |
 | `owlr watch terminal\|vscode on\|off` | Set either watch for the current user. |
 | `owlr status` | Show watch settings, the workspace connection and agent setup. |
+| `owlr agents --json` | List detected agent applications without changing their setup. |
 | `owlr listen` | Serve the current folder until stdin closes (run by the extension). |
 | `owlr hook [--agent NAME] [--editor]` | Forward one tool event read from stdin. |
 | `owlr hook --agent antigravity` | Send a native Gemini file event to Last AI Changes. |
@@ -452,6 +454,27 @@ Show Controls** to open the controls beside your code. Check the connection,
 CLI version and both watch settings, switch modes or follow a recent session.
 The panel also links to setup, the project map and settings.
 **Owlr AI: Choose Agent to Follow** still opens the searchable list.
+
+If you dismissed the first installation prompt, select **Install CLI Globally**
+in the panel. **Check for Updates** compares your global CLI with the copy
+in the installed extension, entirely offline. When that copy is newer,
+select **Update CLI** and confirm the replacement. The universal VSIX has
+no bundled CLI and offers **Check CLI** to verify a separate installation.
+
+The panel disables built-in agents the CLI cannot find. It checks again
+when you return to the editor, when a terminal command finishes and every
+three seconds while visible. Installing an agent enables its option without
+reloading VS Code. Gemini covers Antigravity Desktop and the standalone
+Gemini CLI. Guided Gemini setup is available for Antigravity Desktop.
+
+When Codex is detected, **All projects → Codex hooks** shows how many of
+Owlr’s five hooks are enabled and trusted. Choose **Enable all** to turn
+previously approved hooks back on. If a hook needs approval, review the
+command and events before choosing **Trust & enable all**. **Set up Codex**
+installs missing hooks and the Owlr skill.
+
+If hook support is off for your entire Codex account, **Enable Codex hooks**
+turns it on separately. This can also allow other trusted hooks to run.
 
 Under **All projects**, set **Default follow** to **Auto**, a provider or
 **Off** (the initial default). **Editor watch** and **Terminal watch** are

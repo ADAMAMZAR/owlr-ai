@@ -45,7 +45,7 @@ async function externalTerminal(installed: string) {
     }
 }
 
-export function registerCli(context: vscode.ExtensionContext, onInstalled?: () => void) {
+export function registerCli(context: vscode.ExtensionContext, onInstalled?: () => Promise<void>) {
     updateTerminalPath(context);
     const installer = bundledInstaller(context.extensionPath);
     const installed = installedCli();
@@ -65,7 +65,7 @@ export function registerCli(context: vscode.ExtensionContext, onInstalled?: () =
             return;
         }
         updateTerminalPath(context);
-        onInstalled?.();
+        await onInstalled?.();
         if (installer.kind === "unix") void externalTerminal(installed);
         else void vscode.window.showInformationMessage("Owlr AI installed. Open a new external terminal and run owlr --version.");
         if (setup) runSetup(installed);

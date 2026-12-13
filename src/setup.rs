@@ -9,6 +9,16 @@ pub mod wizard;
 use crate::ui;
 use std::{env, fs, io, process::ExitCode};
 
+/// Read-only discovery for the editor. Do not inspect hooks or start agent clients.
+pub fn detected_agents() -> Vec<&'static str> {
+    discovery::AGENTS
+        .into_iter()
+        .chain([discovery::GEMINI])
+        .filter(|agent| agent.discover().is_some())
+        .map(|agent| agent.id)
+        .collect()
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode {
     Install,

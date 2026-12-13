@@ -30,6 +30,11 @@ fn main() -> ExitCode {
         }
         ["init"] => return setup::wizard::run(false),
         ["init", "--all"] => return setup::wizard::run(true),
+        ["agents", "--json"] => {
+            let agents = setup::detected_agents();
+            println!("{}", serde_json::json!({ "agents": agents }));
+            return ExitCode::SUCCESS;
+        }
         ["status"] => {
             return setup::report(
                 &["claude-code", "codex", "antigravity"],

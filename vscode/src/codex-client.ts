@@ -63,7 +63,11 @@ export class CodexClient {
             } catch { /* Ignore non-protocol output. */ }
         });
         process.stderr.resume();
-        process.on("error", () => this.close());
+        process.on("error", () => {
+            // A missing executable can appear in an app bundle while the editor stays open.
+            resolved = undefined;
+            this.close();
+        });
         process.stdin.on("error", () => this.close());
         process.on("close", () => { for (const finish of this.pending.values()) finish(); });
     }
