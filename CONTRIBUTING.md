@@ -16,6 +16,30 @@ an editor you use can all help. Please follow the [code of conduct](CODE_OF_COND
 Use a small example project you can share. Remove credentials, listener
 keys, private paths, prompts and proprietary code from examples and images.
 
+## Start a branch
+
+Every change to `main` goes through a pull request, including changes by
+maintainers. Start each change from the latest `main`. Use a short branch
+name such as `fix/replay-focus`, `feat/agent-filter` or `docs/windows-setup`.
+
+**Contributors without write access** can [fork Owlr AI](https://github.com/JJordan0C/owlr-ai/fork)
+and clone the fork. Replace `YOUR-USERNAME` with your GitHub username.
+
+```sh
+git clone https://github.com/YOUR-USERNAME/owlr-ai.git
+cd owlr-ai
+git remote add upstream https://github.com/JJordan0C/owlr-ai.git
+git fetch upstream
+git switch --no-track -c fix/replay-focus upstream/main
+```
+
+**Maintainers** can work in their clone of `JJordan0C/owlr-ai` directly.
+
+```sh
+git fetch origin
+git switch --no-track -c fix/replay-focus origin/main
+```
+
 ## Make and test a change
 
 See [Build from source](README.md#build-from-source) for prerequisites and
@@ -41,10 +65,37 @@ run both suites and try the affected workflow in a trusted local test
 workspace. Record the editor, operating system and CLI and extension versions.
 An installed CLI and extension can be on different releases.
 
-## Open a pull request
-
 Keep the change focused. Include a regression test for a bug when possible
 and update the relevant instructions if the workflow changes. Edit the Rust
 or TypeScript sources directly and leave generated builds and packages out
-of the pull request. Describe what changed, how you checked it and any gaps
-in testing.
+of the pull request.
+
+## Write the changelog entry
+
+If users will notice the change, add a short English bullet under
+[Unreleased](vscode/CHANGELOG.md#unreleased) in the same pull request.
+Describe the result for someone using Owlr. For example, “Opening a replay
+keeps focus in the code editor when the Owlr panel is open.” For internal
+work such as CI or test maintenance, explain in the PR why no entry is needed.
+Leave version numbers and release dates for the release PR.
+
+## Open a pull request
+
+1. Review the diff and stage the relevant files. Use a short English commit
+   subject with a prefix such as `fix:`, `feat:`, `docs:`, `test:` or `ci:`.
+   For example, `git commit -m "fix: keep replay focus in the code editor"`.
+2. Push the branch with `git push -u origin HEAD`. Open a pull request from
+   that branch to `JJordan0C/owlr-ai:main`. Use the same convention for the
+   PR title. Fill in the template with the reason, changelog decision,
+   test results and any gaps. Link the issue if there is one.
+3. Check the **PR tests** results for Linux, Windows, macOS ARM64 and macOS
+   Intel. Each runs both suites. Push fixes to the same branch. If `main`
+   advances, merge the latest `upstream/main` (or `origin/main` for maintainers)
+   into your branch after fetching and push again to rerun the checks.
+4. A maintainer checks the diff and changelog, then merges once the branch
+   is up to date and all four checks pass. Maintainers can merge their own
+   PRs without a second approver. Prefer **Squash and merge** with the PR
+   title so each change is easy to find in the release history.
+
+Merging a PR does not publish a release. Maintainers prepare a separate
+[release PR](README.md#marketplace-packages) and tag its merged commit.

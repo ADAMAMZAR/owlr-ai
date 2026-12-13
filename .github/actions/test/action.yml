@@ -1,0 +1,27 @@
+name: Test Owlr AI
+description: Run the CLI and VS Code extension suites for pull requests and releases.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '22'
+
+    - name: Select stable Rust
+      shell: bash
+      run: rustup default stable
+
+    - name: Test CLI
+      shell: bash
+      run: cargo test --locked
+
+    - name: Install extension dependencies
+      shell: bash
+      working-directory: vscode
+      run: npm ci
+
+    - name: Test extension
+      shell: bash
+      working-directory: vscode
+      run: npm test

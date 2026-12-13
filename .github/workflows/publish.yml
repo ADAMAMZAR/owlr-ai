@@ -45,23 +45,7 @@ jobs:
             throw "Tag $env:GITHUB_REF_NAME does not match extension version $($manifest.version)."
           }
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22'
-
-      - name: Select stable Rust
-        run: rustup default stable
-
-      - name: Test CLI
-        run: cargo test --locked
-
-      - name: Install extension dependencies
-        working-directory: vscode
-        run: npm ci
-
-      - name: Test extension
-        working-directory: vscode
-        run: npm test
+      - uses: ./.github/actions/test
 
       - name: Build Windows x64 and universal packages
         if: runner.os == 'Windows'

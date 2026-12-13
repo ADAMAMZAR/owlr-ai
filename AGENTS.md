@@ -37,7 +37,7 @@ perspective. This guide applies to the whole repository.
 
 ## Run the checks that cover the change
 
-The release workflow uses stable Rust and Node.js 22. Run Cargo commands at
+The PR and release workflows use stable Rust and Node.js 22. Run Cargo commands at
 the repository root and npm commands in `vscode/`.
 
 | Change | Local check |
@@ -52,14 +52,19 @@ The Windows x64 VSIX includes the CLI and installer. The universal VSIX
 relies on a separately installed CLI. Running the release workflow manually
 tests and packages both. Pushing a matching version tag starts publication.
 
-## Releases
+## Pull requests and releases
 
-- Before tagging each release, update [the changelog](vscode/CHANGELOG.md).
+- Follow [the contribution guide](CONTRIBUTING.md). All changes to `main`,
+  including maintainer changes, go through a pull request. Add an English
+  **Unreleased** entry for user-visible changes in the same PR. For internal
+  changes, explain why no entry is needed in the PR description.
+- Prepare version and [changelog](vscode/CHANGELOG.md) updates in a release PR.
   Review all user-visible changes since the previous release, including any
   missing from **Unreleased**. Summarize them in English under the version
   from `vscode/package.json` and the release date (`## X.Y.Z - YYYY-MM-DD`).
   Keep an empty `## Unreleased` above the new entry and preserve older entries.
-  Verify that the commit to be tagged includes the updated changelog.
+  After the checks pass and the PR merges, verify the merged commit on
+  `main` includes the updated changelog before tagging that commit.
 
 ## Files and scope
 

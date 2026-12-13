@@ -541,10 +541,18 @@ the document is dirty — the extension never writes to a file.
 
 ## Development
 
+Start with the [contribution guide](CONTRIBUTING.md) to create a branch,
+record user-visible changes and open a pull request. Every change to `main`
+goes through a PR, including maintainer changes. GitHub runs both test
+suites on Linux, Windows and macOS (Apple Silicon and Intel) before merge.
+
 ```bash
-cargo test && cargo clippy --all-targets   # Rust core (tests/map.rs needs ../owlr-map-lab)
-cd vscode && npm install && npm test       # builds with tsc, then node --test
+cargo test --locked && cargo clippy --all-targets --locked
+cd vscode && npm ci && npm test            # builds with tsc, then node --test
 ```
+
+The map ground-truth check uses `../owlr-map-lab` or `OWLR_MAP_LAB` and
+skips the comparison if the lab is absent.
 
 The extension checks `~/.cargo/bin` (or `$CARGO_HOME/bin`) first, then its
 bundled CLI, then `PATH`. The setup command runs the installed CLI so hooks
@@ -588,11 +596,13 @@ Record user-visible changes under **Unreleased** in the
 [extension changelog](vscode/CHANGELOG.md) as you make them. All nine packages
 include this file.
 
-To release a new version, update the extension version in `vscode/package.json`
-and its npm lockfile. Move the unreleased notes under a heading such as
+To release a new version, open a release PR that updates the extension version
+in `vscode/package.json` and its npm lockfile. Check the merged PRs since
+the previous release for missing notes. Move the unreleased notes under a heading such as
 `## 0.1.20 - 2026-12-09` using the new version and release date. Leave an empty
-`## Unreleased` above it for the next cycle. Push the matching version tag
-(for example, `v0.1.20`). The **Publish Owlr AI** GitHub Actions workflow runs the Rust and
+`## Unreleased` above it for the next cycle. After the PR merges, tag the
+merged commit on `main` and push the matching version tag (for example,
+`v0.1.20`). The **Publish Owlr AI** GitHub Actions workflow runs the Rust and
 extension tests on Linux, Windows x64, Apple Silicon and Intel Macs. Separate release jobs
 publish the same packages as `JJordan0C.owlr` on Visual Studio Marketplace
 and Open VSX using Trusted Publishing. Each registry trusts `publish.yml`
