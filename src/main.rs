@@ -35,6 +35,10 @@ fn main() -> ExitCode {
             println!("{}", serde_json::json!({ "agents": agents }));
             return ExitCode::SUCCESS;
         }
+        ["hooks", "--agent", agent, "--json"] => return setup::panel::run(agent, None),
+        ["hooks", "--agent", agent, "--json", "--enable", revision] => {
+            return setup::panel::run(agent, Some(revision));
+        }
         ["status"] => {
             return setup::report(
                 &["claude-code", "codex", "antigravity"],
@@ -138,6 +142,10 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             };
+        }
+        ["hook", "--agent", "gemini", "--native"] => {
+            antigravity::gemini::cli_hook();
+            return ExitCode::SUCCESS;
         }
         ["hook", "--agent", "antigravity"] => {
             antigravity::gemini::hook();

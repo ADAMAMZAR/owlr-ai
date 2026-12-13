@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { installedCli } from "./cli";
 import type { CodexConnection } from "./codex-client";
+import type { HookStatus } from "./agent-hooks";
 
 type Client = Pick<CodexConnection, "request">;
 type Hook = {
@@ -16,7 +17,6 @@ type Hook = {
 };
 type Listing = { data: { hooks: Hook[]; errors?: unknown[] }[] };
 type Edit = { keyPath: "hooks.state" | "features.hooks"; value: unknown; mergeStrategy: "upsert" | "replace" };
-export type HookStatus = { label: string; detail?: string; command?: string; action?: string; revision?: string };
 type Plan = { status: HookStatus; edit?: Edit };
 
 // Keep in sync with the global hooks installed by src/setup/hooks.rs.

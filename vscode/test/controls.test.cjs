@@ -18,6 +18,7 @@ Module._load = function(id, ...args) {
 const { controlRows, targetKey, Controls, narrowPanel, panelWidth } = require("../out/controls");
 const cliStatus = require("../out/cli-status");
 const codexHooks = require("../out/codex-hooks");
+const agentHooks = require("../out/agent-hooks");
 vscode.workspace.onDidChangeWorkspaceFolders = () => ({ dispose() {} });
 vscode.workspace.isTrusted = true;
 const { OwlStatus, wakeFrames, lookFrames } = require("../out/startup");
@@ -136,12 +137,12 @@ test("the status label opens one right-hand panel and reflects only the selected
     commands[status.command]();
     const web = panels[0].webview;
     await web.receive({ action: "ready" });
-    assert.equal(messages.at(-1).hooks.action, "Enable all");
-    await web.receive({ action: "codexHooks", key: "stale" });
+    assert.equal(messages.at(-1).hooks.codex.action, "Enable all");
+    await web.receive({ action: "hooks", key: "codex:stale" });
     assert.equal(enable.mock.callCount(), 0);
-    await web.receive({ action: "codexHooks", key: "seen" });
+    await web.receive({ action: "hooks", key: "codex:seen" });
     assert.equal(enable.mock.callCount(), 1);
-    assert.equal(messages.at(-1).hooks.label, "Enabled · 5/5");
+    assert.equal(messages.at(-1).hooks.codex.label, "Enabled · 5/5");
     assert.equal(messages.at(-1).cli.action, "Install CLI Globally");
     assert.equal(messages[0].connection, "1/2 folders connected");
     assert.equal(messages[0].editor, false);
@@ -177,9 +178,23 @@ test("the status label opens one right-hand panel and reflects only the selected
     await web.receive({ action: "install" });
     assert.deepEqual(executed, ["owlr.installCli"]);
 
+    const inspectOther = t.mock.method(agentHooks, "inspectAgentHooks", async agent =>
+        ({ label: "Disabled", action: "Enable all", revision: agent + "-seen" }));
+    const enableOther = t.mock.method(agentHooks, "enableAgentHooks", async () => {});
+    detected = new Set(["gemini", "antigravity", "claude-code"]);
+    await web.receive({ action: "discover" });
+    assert.deepEqual(Object.keys(messages.at(-1).hooks), ["claude-code", "gemini", "antigravity"]);
+    assert.equal(inspectOther.mock.callCount(), 3);
+    await web.receive({ action: "hooks", key: "gemini:antigravity-seen" });
+    await web.receive({ action: "hooks", key: "codex:seen" });
+    assert.equal(enableOther.mock.callCount(), 0);
+    assert.equal(enable.mock.callCount(), 1);
+    await web.receive({ action: "hooks", key: "gemini:gemini-seen" });
+    assert.deepEqual(enableOther.mock.calls[0].arguments, ["gemini", "gemini-seen"]);
+    assert.equal(inspectOther.mock.callCount(), 6);
     detected = new Set();
     await web.receive({ action: "discover" });
-    assert.equal(messages.at(-1).hooks, undefined);
+    assert.deepEqual(messages.at(-1).hooks, {});
     assert.deepEqual(messages.at(-1).rows.map(row => row.disabled), [false, true, true]);
     await web.receive({ action: "follow", key: messages[0].rows[2].key });
     await web.receive({ action: "default", key: messages[0].rows[1].key });
@@ -276,6 +291,14 @@ test("live files avoid the Owlr split after focus changes, moves and closing the
     assert.equal(controls.editorColumn, 2);
     tabs.all = [panel];
     assert.equal(controls.editorColumn, vscode.ViewColumn.Beside);
+});
+
+test("either Gemini application enables the same follow target", () => {
+    const choices = [{ label: "Gemini", target: { agent: "gemini" } }];
+    for (const app of ["gemini", "antigravity"]) {
+        assert.equal(controlRows(choices, "off", new Set([app]))[0].disabled, false);
+    }
+    assert.equal(controlRows(choices, "off", new Set(["codex"]))[0].disabled, true);
 });
 
 test("panel distinguishes a whole session, its active child and a custom provider", () => {

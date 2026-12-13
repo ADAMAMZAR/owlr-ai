@@ -5,7 +5,7 @@
     const check = document.querySelector('[data-action="check"]');
     const checkLabel = check.textContent;
     const setup = document.querySelector('[data-action="setup"]');
-    const hookAction = document.querySelector('[data-action="codexHooks"]');
+    const hookRows = document.querySelectorAll("[data-hooks]");
 
     const defaults = byId("default");
     defaults.addEventListener("change", () => {
@@ -67,7 +67,7 @@
         if (byId("connection").textContent !== data.connection) byId("connection").textContent = data.connection;
         byId("connection").classList.toggle("connected", data.connected);
         const checking = data.pending.includes("check");
-        const updatingHooks = data.pending.includes("codexHooks");
+        const updatingHooks = data.pending.includes("hooks");
         const busy = checking || updatingHooks || data.pending.includes("install") || data.pending.includes("setup");
         byId("cli").textContent = data.cli?.label || "Checking…";
         const detail = checking ? "Checking versions…" : data.cli?.detail || "";
@@ -77,19 +77,25 @@
         install.disabled = check.disabled = setup.disabled = busy;
         check.textContent = checking ? "Checking…" : checkLabel;
         byId("discovery").hidden = !data.discoveryFailed;
-        const hooks = data.hooks;
-        byId("codex-hooks").hidden = !hooks;
-        if (hooks) {
-            const label = updatingHooks ? "Updating…" : hooks.label;
-            if (byId("hook-status").textContent !== label) byId("hook-status").textContent = label;
-            byId("hook-detail").hidden = !hooks.detail;
-            byId("hook-detail").textContent = hooks.detail || "";
-            byId("hook-command").hidden = !hooks.command;
-            byId("hook-command").textContent = hooks.command || "";
-            byId("hook-actions").hidden = !hooks.action;
-            hookAction.textContent = hooks.action || "";
-            hookAction.dataset.key = hooks.revision || "";
-            hookAction.disabled = busy || !hooks.action;
+        for (const row of hookRows) {
+            const id = row.dataset.hooks;
+            const hooks = data.hooks?.[id];
+            row.hidden = !hooks;
+            if (!hooks) continue;
+            const status = row.querySelector(".hook-status");
+            if (status.textContent !== hooks.label) status.textContent = hooks.label;
+            const detail = row.querySelector(".hook-detail");
+            detail.hidden = !hooks.detail;
+            detail.textContent = hooks.detail || "";
+            const command = row.querySelector(".hook-command");
+            command.hidden = !hooks.command;
+            command.textContent = hooks.command || "";
+            const button = row.querySelector("button");
+            button.parentElement.hidden = !hooks.action;
+            button.textContent = hooks.action || "";
+            button.setAttribute("aria-label", button.textContent + " · " + button.dataset.agentName);
+            button.dataset.key = id + ":" + hooks.revision;
+            button.disabled = busy || !hooks.action;
         }
         watch("editor", data.editor, data.pending);
         watch("terminal", data.terminal, data.pending);

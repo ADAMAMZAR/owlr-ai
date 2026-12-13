@@ -3,7 +3,8 @@ import { randomBytes } from "node:crypto";
 import { unwatchFile, watchFile } from "node:fs";
 import * as path from "node:path";
 import { CodexConnection } from "./codex-client";
-import { codexHome, enableHooks, HookStatus, inspectHooks } from "./codex-hooks";
+import { codexHome, enableHooks, inspectHooks } from "./codex-hooks";
+import { enableAgentHooks, hookNames, HookStatus, inspectAgentHooks, Provider, providers, settingsFiles } from "./agent-hooks";
 import { bundledCli, installedCli, resolveCli } from "./cli";
 import { CliStatus, discoverAgents, inspectCli } from "./cli-status";
 import { FollowTarget, names, sameTarget } from "./follow";
@@ -18,7 +19,7 @@ type State = {
 
 const showControls = "owlr.showControls";
 export const toggleControls = "owlr.toggleControls";
-const cliActions = ["install", "setup", "check", "codexHooks"];
+const cliActions = ["install", "setup", "check", "hooks"];
 const actions = new Map([
     ["setup", "owlr.setup"], ["install", "owlr.installCli"], ["map", "owlr.showMap"],
     ["settings", "workbench.action.openSettings"]
@@ -42,7 +43,8 @@ export function targetKey(target: FollowTarget) {
 
 // Custom agents register through their own hooks and have no known executable.
 function available(target: FollowTarget, agents?: ReadonlySet<string>) {
-    return typeof target === "string" || !Object.hasOwn(names, target.agent) || !!agents?.has(target.agent);
+    return typeof target === "string" || !Object.hasOwn(names, target.agent) || !!agents?.has(target.agent)
+        || (target.agent === "gemini" && !!agents?.has("antigravity"));
 }
 
 export function controlRows(choices: Choice[], current: FollowTarget, agents?: ReadonlySet<string>) {
@@ -85,7 +87,7 @@ export class Controls {
     private checkId = 0;
     private agents?: ReadonlySet<string>;
     private readonly codex = new CodexConnection();
-    private hooks?: HookStatus;
+    private readonly hooks = new Map<Provider, HookStatus>();
     private hookCheck = 0;
     private scanning?: Promise<void>;
     private discoveryFailed = false;
@@ -118,23 +120,25 @@ export class Controls {
     }
 
     private async checkHooks() {
-        if (!this.view?.visible || !this.agents?.has("codex")) return;
+        if (!this.view?.visible) return;
         const id = ++this.hookCheck;
-        const hooks = await inspectHooks(this.codex, this.roots());
-        if (id !== this.hookCheck) return;
-        this.hooks = hooks;
-        this.send();
+        await Promise.all(providers.filter(agent => this.agents?.has(agent)).map(async agent => {
+            const hooks = agent === "codex" ? await inspectHooks(this.codex, this.roots()) : await inspectAgentHooks(agent);
+            if (id !== this.hookCheck) return;
+            this.hooks.set(agent, hooks);
+            this.send();
+        }));
     }
 
     private scanAgents(refreshHooks = false) {
         if (!this.view?.visible) return;
         this.scanning ??= discoverAgents(this.context.extensionPath).then(agents => {
-            const appeared = !this.agents?.has("codex") && agents?.has("codex");
+            const changed = providers.some(agent => !!this.agents?.has(agent) !== !!agents?.has(agent));
             this.agents = agents;
-            if (!agents?.has("codex")) { this.hookCheck++; this.hooks = undefined; }
+            for (const agent of providers) if (!agents?.has(agent)) this.hooks.delete(agent);
             this.discoveryFailed = !agents;
             this.send();
-            if (appeared || refreshHooks) return this.checkHooks();
+            if (changed || refreshHooks) return this.checkHooks();
         }).finally(() => { this.scanning = undefined; });
         return this.scanning;
     }
@@ -163,11 +167,16 @@ export class Controls {
                 this.send();
                 return await this.refreshPanel();
             }
-            if (action === "codexHooks") {
-                if (!this.view?.visible || !vscode.workspace.isTrusted || !this.agents?.has("codex")
-                    || typeof key !== "string" || !this.hooks?.action || this.hooks.revision !== key) return;
+            if (action === "hooks") {
+                if (!this.view?.visible || !vscode.workspace.isTrusted || typeof key !== "string") return;
+                const agent = providers.find(id => this.agents?.has(id) && key === id + ":" + this.hooks.get(id)?.revision);
+                const status = agent && this.hooks.get(agent);
+                if (!agent || !status?.action || !status.revision) return;
                 this.send();
-                try { await enableHooks(this.codex, this.roots(), key); }
+                try {
+                    if (agent === "codex") await enableHooks(this.codex, this.roots(), status.revision);
+                    else await enableAgentHooks(agent, status.revision);
+                }
                 finally { await this.checkHooks(); }
                 return;
             }
@@ -185,7 +194,7 @@ export class Controls {
                 return await this.terminalWatch.set(resolveCli(this.context.extensionPath), enabled);
             }
             const command = actions.get(action);
-            if (!command || (action === "install" && !this.cli?.action)) return;
+            if (!command || (action === "install" && !this.cliStatus()?.action)) return;
             if (action === "settings") return await vscode.commands.executeCommand(command, "@ext:JJordan0C.owlr");
             this.send();
             return await vscode.commands.executeCommand(command);
@@ -209,14 +218,23 @@ export class Controls {
         this.send();
     }
 
+    private cliStatus() {
+        // Development builds can share the previous version number until the release PR.
+        if (this.cli?.canReinstall && [...this.hooks.values()].some(h => h.needsUpdate)) {
+            return { ...this.cli, detail: "Hook controls require the bundled CLI.", action: "Reinstall CLI" };
+        }
+        return this.cli;
+    }
+
     private send() {
         const s = this.state;
         if (!this.view?.visible || !s) return;
         void this.view.webview.postMessage({
-            version: this.version, cli: this.cli, connection: connection(s), connected: !!s.connected,
+            version: this.version, cli: this.cliStatus(), connection: connection(s), connected: !!s.connected,
             editor: s.editor, terminal: this.terminal, discoveryFailed: this.discoveryFailed,
             checkingAgents: !this.agents && !this.discoveryFailed,
-            hooks: this.agents?.has("codex") ? this.hooks ?? { label: "Checking…" } : undefined,
+            hooks: Object.fromEntries(providers.filter(id => this.agents?.has(id))
+                .map(id => [id, this.hooks.get(id) ?? { label: "Checking…" }])),
             defaultKey: targetKey(s.defaultTarget), inherited: s.inherited, pending: [...this.pending],
             rows: controlRows(this.choices(), s.current, this.agents)
         });
@@ -284,15 +302,15 @@ export class Controls {
         const terminal = vscode.window.onDidEndTerminalShellExecution(() => { void this.scanAgents(); });
         // A global install may also be replaced atomically by another window or Cargo.
         const installed = installedCli();
-        const refreshHooks = () => { if (!this.pending.has("codexHooks")) void this.checkHooks(); };
+        const refreshHooks = () => { if (!this.pending.has("hooks")) void this.checkHooks(); };
         const changed = () => { if (view.visible) { void this.checkCli(); refreshHooks(); } };
         watchFile(installed, { interval: 1000, persistent: false }, changed);
-        const configs = ["config.toml", "hooks.json"].map(file => path.join(codexHome, file));
+        const configs = ["config.toml", "hooks.json"].map(file => path.join(codexHome, file)).concat(settingsFiles);
         for (const file of configs) watchFile(file, { interval: 1000, persistent: false }, refreshHooks);
         const folders = vscode.workspace.onDidChangeWorkspaceFolders(refreshHooks);
         view.onDidDispose(() => {
             this.hookCheck++;
-            this.hooks = undefined;
+            this.hooks.clear();
             folders.dispose();
             for (const file of configs) unwatchFile(file, refreshHooks);
             unwatchFile(installed, changed);
@@ -323,12 +341,12 @@ export class Controls {
 <div class="setting"><label for="default">Default follow</label><select id="default" disabled></select></div>
 <div class="setting"><span id="editor-label">Editor watch</span><button role="switch" aria-checked="false" aria-labelledby="editor-label" id="editor" data-action="editor" disabled></button></div>
 <div class="setting"><span id="terminal-label">Terminal watch</span><button role="switch" aria-checked="false" aria-labelledby="terminal-label" id="terminal" data-action="terminal" disabled></button></div>
-<div id="codex-hooks" hidden>
-<div class="setting">Codex hooks<span id="hook-status" role="status"></span></div>
-<p id="hook-detail" hidden></p>
-<code id="hook-command" hidden></code>
-<div class="cli-actions" id="hook-actions" hidden><button data-action="codexHooks"></button></div>
-</div>
+${providers.map(id => `<div data-hooks="${id}" hidden>
+<div class="setting">${hookNames[id]} hooks<span class="hook-status" role="status"></span></div>
+<p class="hook-detail" hidden></p>
+<code class="hook-command" hidden></code>
+<div class="cli-actions" hidden><button data-action="hooks" data-agent-name="${hookNames[id]}"></button></div>
+</div>`).join("")}
 </section>
 <section><h2>This project <span id="scope"></span></h2>
 <p id="discovery" hidden>Agent detection unavailable. Check that the CLI supports <code>owlr agents --json</code>.</p>

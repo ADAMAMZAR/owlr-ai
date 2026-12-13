@@ -27,13 +27,13 @@ every prompt becomes one group of changes you can review later.
 - **Local only.** Agent hooks talk to the editor over `127.0.0.1`,
   authenticated with HMAC. owlr makes no outside network requests.
 
-Works with **Claude Code**, **Codex** (CLI and Desktop) and **VS Code**, plus
+Works with **Claude Code**, **Codex** (CLI and Desktop) and **Gemini CLI** in **VS Code**, plus
 Gemini edit tracking in **Antigravity Desktop** and replay in **Antigravity IDE**. The standalone
 terminal needs Windows and Windows Terminal.
 
 ## Quick start
 
-You need Claude Code, Codex or Antigravity Desktop with Gemini.
+You need Claude Code, Codex, Gemini CLI or Antigravity Desktop with Gemini.
 
 1. Install **Owlr AI** from the
    [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=JJordan0C.owlr),
@@ -72,7 +72,9 @@ You need Claude Code, Codex or Antigravity Desktop with Gemini.
        alt="owlr init finds Claude Code and Codex, then installs the global hooks and the owlr-ai skill for both">
 </p>
 
-Select your agents in the setup prompt. For Codex, review the hooks in
+Select your agents in the setup prompt. For standalone Gemini CLI, use
+**Owlr AI → All projects → Gemini CLI hooks → Set up hooks** in VS Code.
+For Codex, review the hooks in
 `/hooks` or **Settings > Hooks**. Open your project folder in VS Code,
 click **Owlr AI (Off)** in the status bar and choose **Auto**. Start a new agent
 session in that folder and ask for an edit. Run `owlr status` there to check
@@ -358,9 +360,11 @@ another program consumes the output.
 | `owlr watch terminal\|vscode on\|off` | Set either watch for the current user. |
 | `owlr status` | Show watch settings, the workspace connection and agent setup. |
 | `owlr agents --json` | List detected agent applications without changing their setup. |
+| `owlr hooks --agent claude-code\|gemini\|antigravity --json` | Check user-level Owlr hooks and the available action. After review, append `--enable REVISION` with the returned revision to apply that action. |
 | `owlr listen` | Serve the current folder until stdin closes (run by the extension). |
 | `owlr hook [--agent NAME] [--editor]` | Forward one tool event read from stdin. |
 | `owlr hook --agent antigravity` | Send a native Gemini file event to Last AI Changes. |
+| `owlr hook --agent gemini --native` | Forward a Gemini CLI file event from standard input. |
 | `owlr read FILE [FIRST LAST]` | Print numbered lines **and** open/highlight them in the editor. |
 | `owlr preview FILE [FIRST LAST]` | Show a file in the editor before an edit touches it. |
 | `owlr selection` | Print the current VS Code selection as JSON. |
@@ -464,8 +468,8 @@ no bundled CLI and offers **Check CLI** to verify a separate installation.
 The panel disables built-in agents the CLI cannot find. It checks again
 when you return to the editor, when a terminal command finishes and every
 three seconds while visible. Installing an agent enables its option without
-reloading VS Code. Gemini covers Antigravity Desktop and the standalone
-Gemini CLI. Guided Gemini setup is available for Antigravity Desktop.
+reloading VS Code. **Gemini** follows both Gemini CLI and Antigravity
+Desktop. Each has its own hook settings under **All projects**.
 
 When Codex is detected, **All projects → Codex hooks** shows how many of
 Owlr’s five hooks are enabled and trusted. Choose **Enable all** to turn
@@ -475,6 +479,19 @@ installs missing hooks and the Owlr skill.
 
 If hook support is off for your entire Codex account, **Enable Codex hooks**
 turns it on separately. This can also allow other trusted hooks to run.
+
+For **Claude Code**, **Gemini CLI** and **Gemini (Antigravity)**, the panel
+counts the events covered by Owlr in your user settings. Claude Code uses
+five events. Each Gemini app uses two for file reads and edits. Review the
+command, then select **Set up hooks** to add missing hooks or **Enable all**
+to restore disabled Owlr hooks. These buttons leave skills and MCP servers
+unchanged. For the Antigravity Desktop panel, run `owlr setup --agent antigravity`.
+
+If Claude Code or Gemini CLI has disabled hooks globally, the panel offers
+a separate switch that can also reactivate other tools’ hooks. Shared or
+customized definitions may require manual review. Project settings and
+managed policies can override user settings. Start a new agent session
+after setup to pick up the changes.
 
 Under **All projects**, set **Default follow** to **Auto**, a provider or
 **Off** (the initial default). **Editor watch** and **Terminal watch** are

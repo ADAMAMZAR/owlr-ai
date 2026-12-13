@@ -10,7 +10,9 @@ pub(super) const EVENTS: [&str; 5] = [
 ];
 
 pub(super) fn install(path: &Path, agent: &str, edit_matcher: &str) -> io::Result<bool> {
-    super::config::update(path, |config| merge(config, agent, edit_matcher, None))
+    super::config::update(path, |config| {
+        Ok(merge(config, agent, edit_matcher, None)? > 0)
+    })
 }
 
 pub(super) fn inspect(path: &Path, agent: &str, matcher: &str) -> io::Result<(&'static str, bool)> {
@@ -23,19 +25,19 @@ pub(super) fn inspect(path: &Path, agent: &str, matcher: &str) -> io::Result<(&'
     }
     // Apply the same coverage check as init to an in-memory copy only.
     let installed = (agent == "codex").then(installed_codex_handler).flatten();
-    if merge(&mut config, agent, matcher, installed.as_ref())? {
+    if merge(&mut config, agent, matcher, installed.as_ref())? > 0 {
         Ok(("Setup needed", false))
     } else {
         Ok(("Configured", true))
     }
 }
 
-fn merge(
+pub(super) fn merge(
     config: &mut Value,
     agent: &str,
     edit_matcher: &str,
     installed: Option<&Value>,
-) -> io::Result<bool> {
+) -> io::Result<usize> {
     let invalid =
         |field: &str| io::Error::new(io::ErrorKind::InvalidData, format!("invalid {field}"));
     let config = config
@@ -48,7 +50,7 @@ fn merge(
         .ok_or_else(|| invalid("hooks object"))?;
     let handler = hook_handler(agent)?;
     let legacy = format!("owlr hook --agent {agent} --editor");
-    let mut changed = false;
+    let mut added = 0;
     for event in EVENTS {
         let matcher = (event == "PostToolUse").then_some(edit_matcher);
         let groups = hooks
@@ -75,9 +77,9 @@ fn merge(
             group["matcher"] = json!(pattern);
         }
         groups.push(group);
-        changed = true;
+        added += 1;
     }
-    Ok(changed)
+    Ok(added)
 }
 
 pub(super) fn hook_handler(agent: &str) -> io::Result<Value> {
@@ -129,10 +131,13 @@ fn handler_for(agent: &str, exe: &Path) -> io::Result<Value> {
     } else {
         format!("'{}'", exe.replace('\'', "'\\''"))
     };
-    let flags = if agent == "antigravity" {
-        ""
-    } else {
-        " --editor"
+    let flags = match agent {
+        "antigravity" => "",
+        "gemini" => {
+            handler["timeout"] = json!(3000);
+            " --native"
+        }
+        _ => " --editor",
     };
     handler["command"] = json!(format!("{program} hook --agent {agent}{flags}"));
     Ok(handler)

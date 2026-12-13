@@ -125,13 +125,7 @@ impl Hook {
                 continue;
             };
             if matches!(event.phase, Phase::Read) {
-                listener::send_frame(
-                    stream,
-                    &serde_json::json!({
-                        "version": 1, "kind": "preview", "reason": "read", "agent": "gemini",
-                        "session_id": event.conversation, "path": event.path, "lines": event.lines
-                    }),
-                );
+                send_read(stream, &event);
                 break;
             }
             // Both IDEs capture the preimage, but only one plays the edit.
@@ -147,6 +141,87 @@ impl Hook {
         }
         super::send(std::iter::once(root.as_path()), &event).ok()
     }
+}
+
+// The standalone Gemini CLI uses snake_case and does not provide Antigravity's
+// call ID. Pair its snapshots within a session by tool and canonical file.
+#[derive(Deserialize)]
+struct CliHook {
+    session_id: String,
+    cwd: PathBuf,
+    hook_event_name: String,
+    tool_name: String,
+    tool_input: CliInput,
+    tool_response: Option<CliResponse>,
+}
+
+#[derive(Deserialize)]
+struct CliInput {
+    file_path: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct CliResponse {
+    error: Option<serde::de::IgnoredAny>,
+}
+
+impl CliHook {
+    fn forward(self) -> Option<()> {
+        if self.session_id.is_empty() || !self.cwd.is_absolute() {
+            return None;
+        }
+        let phase = match (self.hook_event_name.as_str(), self.tool_name.as_str()) {
+            ("BeforeTool", "replace" | "write_file") => Phase::Before,
+            ("AfterTool", tool) => match (tool, self.tool_response?.error.is_some()) {
+                ("read_file", false) => Phase::Read,
+                ("replace" | "write_file", false) => Phase::After,
+                ("replace" | "write_file", true) => Phase::Failed,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let root = self.cwd.canonicalize().ok()?;
+        let path = resolve_target(&root.join(self.tool_input.file_path))?;
+        if !path.starts_with(&root) {
+            return None;
+        }
+        let event = Event {
+            phase,
+            call: format!("cli:{}:{}", self.tool_name, path.display()),
+            conversation: self.session_id,
+            path,
+            lines: None,
+        };
+        // A terminal can start below the workspace root. Follow the normal
+        // CLI routing rules, including VS Code preference for a shared root.
+        let stream = listener::connect(&root).ok()?;
+        if matches!(event.phase, Phase::Read) {
+            send_read(stream, &event);
+        } else {
+            send_editor(stream, &event).ok()?;
+        }
+        Some(())
+    }
+}
+
+pub(crate) fn cli_hook() {
+    if let Ok(hook) = serde_json::from_reader::<_, CliHook>(io::stdin().lock())
+        && crate::watch::Watch::VsCode.enabled().unwrap_or(false)
+    {
+        hook.forward();
+    }
+    // No decision: leave Gemini's normal tool permissions in effect.
+    println!("{{}}");
+}
+
+fn send_read(stream: TcpStream, event: &Event) {
+    listener::send_frame(
+        stream,
+        &serde_json::json!({
+            "version": 1, "kind": "preview", "reason": "read", "agent": "gemini",
+            "session_id": event.conversation, "path": event.path, "lines": event.lines
+        }),
+    );
 }
 
 fn send_editor(mut stream: TcpStream, event: &Event) -> io::Result<bool> {

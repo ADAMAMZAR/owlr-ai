@@ -26,6 +26,7 @@ export type CliStatus = {
     label: string;
     detail: string;
     action?: "Install CLI Globally" | "Update CLI" | "Reinstall CLI";
+    canReinstall?: boolean;
 };
 
 export async function inspectCli(extensionPath: string, readVersion = version): Promise<CliStatus> {
@@ -49,7 +50,8 @@ export async function inspectCli(extensionPath: string, readVersion = version): 
     if (!active) return { label, detail: "Could not run the global CLI.", action: installer ? "Reinstall CLI" : undefined };
     const order = compareVersions(active, available);
     if (order < 0) return { label, detail: "Update available · v" + available, action: installer ? "Update CLI" : undefined };
-    return { label, detail: order === 0 ? "Up to date" : "Newer than bundled v" + available };
+    return { label, detail: order === 0 ? "Up to date" : "Newer than bundled v" + available,
+        canReinstall: order === 0 && !!installer };
 }
 
 export async function discoverAgents(extensionPath: string) {
@@ -59,6 +61,7 @@ export async function discoverAgents(extensionPath: string) {
         const { stdout } = await exec(file, ["agents", "--json"], options);
         const agents: unknown = JSON.parse(stdout).agents;
         if (!Array.isArray(agents) || !agents.every(validProvider)) return;
-        return new Set(agents.map(id => id === "antigravity" ? "gemini" : id));
+        // The two Gemini apps share a follow target but have different hook files.
+        return new Set<string>(agents);
     } catch { return undefined; }
 }

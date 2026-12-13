@@ -52,6 +52,8 @@ fn hook(home: &Path, root: &Path, agent: &str, payload: Value) {
     cmd.args(["hook", "--agent", agent]);
     if agent == "codex" {
         cmd.arg("--editor");
+    } else if agent == "gemini" {
+        cmd.arg("--native");
     }
     let mut child = cmd
         .stdin(Stdio::piped())
@@ -60,6 +62,55 @@ fn hook(home: &Path, root: &Path, agent: &str, payload: Value) {
         .unwrap();
     serde_json::to_writer(child.stdin.take().unwrap(), &payload).unwrap();
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn gemini_cli_emits_reads_and_successful_edits_only_in_its_workspace() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let nested = project.path().join("nested");
+    fs::create_dir(&nested).unwrap();
+    let (home, root) = (home.path(), nested.as_path());
+    let file = root.join("edit.txt");
+    fs::write(&file, "before").unwrap();
+    let vs = Ide::start(home, project.path(), "vscode");
+    let send = |event: &str, tool: &str, file: &str, response: Value| {
+        hook(
+            home,
+            root,
+            "gemini",
+            json!({
+                "hook_event_name":event, "session_id":"cli-session", "cwd":root,
+                "tool_name":tool,"tool_input":{"file_path":file}, "tool_response":response
+            }),
+        );
+    };
+    send("AfterTool", "read_file", "../other.txt", json!({}));
+    send("AfterTool", "read_file", "edit.txt", json!({}));
+    send("BeforeTool", "replace", "edit.txt", Value::Null);
+    fs::write(&file, "after").unwrap();
+    send(
+        "AfterTool",
+        "replace",
+        "edit.txt",
+        json!({"llmContent":"gemini-response-sentinel"}),
+    );
+    send("BeforeTool", "write_file", "edit.txt", Value::Null);
+    send(
+        "AfterTool",
+        "write_file",
+        "edit.txt",
+        json!({"error":{"message":"failed"}}),
+    );
+    let events = vs.finish();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["reason"], "read");
+    assert_eq!(events[1]["kind"], "snapshotEdit");
+    assert_eq!(events[1]["agent"], "gemini");
+    assert_eq!(events[1]["session_id"], "cli-session");
+    assert_eq!(events[1]["before"], "before");
+    assert_eq!(events[1]["text"], "after");
+    assert!(!events[1].to_string().contains("gemini-response-sentinel"));
 }
 
 #[test]

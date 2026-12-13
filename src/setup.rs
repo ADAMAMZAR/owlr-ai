@@ -3,6 +3,7 @@ mod codex_trust;
 mod config;
 mod discovery;
 mod hooks;
+pub mod panel;
 mod skill;
 pub mod wizard;
 
@@ -95,6 +96,14 @@ fn report_agents(agents: &[&str], mode: Mode) -> ExitCode {
     }
 }
 
+fn settings_dir(variable: &str, fallback: &str) -> io::Result<std::path::PathBuf> {
+    env::var_os(variable)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| env::home_dir().map(|dir| dir.join(fallback)))
+        .ok_or_else(|| io::Error::other("missing agent configuration directory"))
+}
+
 fn agent_report(agent: &str, mode: Mode) -> io::Result<()> {
     if agent == discovery::DESKTOP.id {
         return antigravity::report(mode);
@@ -113,11 +122,7 @@ fn agent_report(agent: &str, mode: Mode) -> io::Result<()> {
             ));
         }
     };
-    let config = env::var_os(variable)
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| env::home_dir().map(|dir| dir.join(fallback)))
-        .ok_or_else(|| io::Error::other("missing agent configuration directory"))?;
+    let config = settings_dir(variable, fallback)?;
     ui::section(if agent == "codex" {
         "Codex"
     } else {

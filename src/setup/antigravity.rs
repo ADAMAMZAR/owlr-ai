@@ -3,7 +3,7 @@ use crate::ui;
 use serde_json::{Map, Value, json};
 use std::{env, fs, io, path::Path};
 
-const OWNER: &str = "owlr-ai";
+pub(super) const OWNER: &str = "owlr-ai";
 type Merge = fn(&mut Value) -> io::Result<bool>;
 
 fn object<'a>(value: &'a mut Value, key: &str) -> io::Result<&'a mut Map<String, Value>> {
@@ -59,7 +59,7 @@ fn merge_server(config: &mut Value) -> io::Result<bool> {
     Ok(true)
 }
 
-fn is_handler(value: &Value) -> bool {
+pub(super) fn is_handler(value: &Value) -> bool {
     if value["type"] != "command" {
         return false;
     }
@@ -74,7 +74,11 @@ fn is_handler(value: &Value) -> bool {
 }
 
 fn merge_hooks(config: &mut Value) -> io::Result<bool> {
-    let mut changed = false;
+    Ok(fill_hooks(config, false)? > 0)
+}
+
+pub(super) fn fill_hooks(config: &mut Value, active_only: bool) -> io::Result<usize> {
+    let mut added = 0;
     for (event, tools) in [
         ("PreToolUse", &["write_file", "edit_file"][..]),
         ("PostToolUse", &["read_file", "write_file", "edit_file"][..]),
@@ -83,7 +87,11 @@ fn merge_hooks(config: &mut Value) -> io::Result<bool> {
             .as_object()
             .ok_or_else(|| io::Error::other("expected a hooks object"))?;
         let mut missing = tools.to_vec();
-        for groups in providers.values().filter_map(|p| p[event].as_array()) {
+        for groups in providers
+            .values()
+            .filter(|p| !active_only || p["enabled"] != false)
+            .filter_map(|p| p[event].as_array())
+        {
             for group in groups {
                 if !group["hooks"]
                     .as_array()
@@ -118,9 +126,9 @@ fn merge_hooks(config: &mut Value) -> io::Result<bool> {
         } else {
             groups.push(json!({"matcher":matcher, "hooks":[handler]}));
         }
-        changed = true;
+        added += 1;
     }
-    Ok(changed)
+    Ok(added)
 }
 
 pub(super) fn report(mode: Mode) -> io::Result<()> {
@@ -144,10 +152,14 @@ pub(super) fn report(mode: Mode) -> io::Result<()> {
         let path = dir.join(name);
         let state = config::read(&path).and_then(|mut data| {
             let needed = merge(&mut data)?;
-            let disabled = name == "mcp_config.json"
-                && data["mcpServers"]
+            let disabled = if name == "hooks.json" {
+                // Setup preserves disabled providers. Check active coverage separately.
+                fill_hooks(&mut data, true)? > 0
+            } else {
+                data["mcpServers"]
                     .as_object()
-                    .is_some_and(|m| m.values().any(|v| is_server(v) && v["disabled"] == true));
+                    .is_some_and(|m| m.values().any(|v| is_server(v) && v["disabled"] == true))
+            };
             Ok((needed, disabled))
         });
         match state {

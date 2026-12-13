@@ -38,6 +38,11 @@ const GROUPS: &[(&str, &[Command])] = &[
                 "Set up one agent",
                 "setup --agent codex|claude-code|antigravity",
             ),
+            Command(
+                "hooks",
+                "Check or enable Owlr file hooks for one application",
+                "hooks --agent claude-code|gemini|antigravity --json [--enable REVISION]",
+            ),
         ],
     ),
     (

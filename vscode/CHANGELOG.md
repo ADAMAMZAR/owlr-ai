@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Check, install and re-enable Owlr hooks for Claude Code, Gemini CLI and
+  Antigravity Desktop under **All projects**. Follow Gemini CLI file reads
+  and edits directly in VS Code.
 - **Last AI Changes** filters saved groups and files to the open workspace
   folders and uses the Codex prompt from the turn that made the edit.
 - The Owlr panel disables undetected agents and picks up installations and

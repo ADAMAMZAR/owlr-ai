@@ -54,6 +54,11 @@ enabled and trusted. Choose **Enable all** to reactivate approved hooks.
 For new hooks, review the command and events before choosing **Trust &
 enable all**.
 
+**Claude Code**, **Gemini CLI** and **Gemini (Antigravity)** have separate
+hook counts under **All projects**. Choose **Set up hooks** to add missing
+hooks or **Enable all** to restore Owlr hooks. Re-enabling hook support
+globally can also allow other tools’ hooks to run.
+
 Under **All projects**, choose **Auto**, a provider or **Off** (initially
 **Off**) as the default. Switch **Editor watch** and **Terminal watch** on
 or off independently for your user account. Your last choice under **This
@@ -63,7 +68,7 @@ project** overrides the default until you select **Use default**.
 
 ## Requirements
 
-- **Claude Code**, **Codex** (CLI or Desktop), or **Antigravity Desktop** with Gemini.
+- **Claude Code**, **Codex** (CLI or Desktop), **Gemini CLI** or **Antigravity Desktop** with Gemini.
 - **macOS (Apple Silicon and Intel)** and **Windows x64** include the CLI.
   Agent terminals on macOS use the built-in zsh shell.
 - **Linux x64, ARM64 and ARMv7 hard-float** and **Alpine x64 and ARM64**

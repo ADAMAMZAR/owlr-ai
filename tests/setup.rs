@@ -24,10 +24,196 @@ fn owlr(root: &Path, args: &[&str]) -> Output {
         .env("ProgramFiles", root.join("Programs"))
         .env("ProgramFiles(x86)", root.join("Programs-x86"))
         .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+        .env("GEMINI_CLI_HOME", root)
         .env("CODEX_HOME", root.join("codex"))
         .env("PATH", &bin)
         .output()
         .unwrap()
+}
+
+fn hook_status(root: &Path, agent: &str) -> Value {
+    let output = owlr(root, &["hooks", "--agent", agent, "--json"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn enable(root: &Path, agent: &str, status: &Value) -> Output {
+    owlr(
+        root,
+        &[
+            "hooks",
+            "--agent",
+            agent,
+            "--json",
+            "--enable",
+            status["revision"].as_str().unwrap(),
+        ],
+    )
+}
+
+fn apply(root: &Path, agent: &str, status: &Value) -> Value {
+    let result = enable(root, agent, status);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let updated: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(updated, hook_status(root, agent));
+    updated
+}
+
+#[test]
+fn panel_claude_counts_missing_events_and_requires_fresh_consent_for_global_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = root.join("claude/settings.json");
+    let agent = "claude-code";
+    let empty = hook_status(root, agent);
+    assert_eq!(empty["active"], 0);
+    assert!(!file.parent().unwrap().exists());
+    fs::create_dir(root.join("claude")).unwrap();
+    let custom = json!({"hooks":[{"type":"command","command":"other"}]});
+    let original = json!({"disableAllHooks":true,"hooks":{"SessionStart":[custom]},"theme":"dark"});
+    fs::write(&file, original.to_string()).unwrap();
+    assert!(!enable(root, agent, &empty).status.success());
+    assert_eq!(fs::read_to_string(&file).unwrap(), original.to_string());
+    let disabled = hook_status(root, agent);
+    assert_eq!(disabled["action"], "global");
+    let setup = apply(root, agent, &disabled);
+    assert_eq!(setup["action"], "setup");
+    let ready = apply(root, agent, &setup);
+    assert_eq!(ready["active"], 5);
+    assert!(ready["action"].is_null());
+    assert!(!root.join("claude/skills").exists());
+    let mut config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(config["theme"], "dark");
+    assert_eq!(config["hooks"]["SessionStart"][0], custom);
+    assert_eq!(config["disableAllHooks"], false);
+    config["hooks"]["SessionEnd"] = json!([]);
+    fs::write(&file, config.to_string()).unwrap();
+    let partial = hook_status(root, agent);
+    assert_eq!(partial["active"], 4);
+    assert_eq!(apply(root, agent, &partial)["active"], 5);
+    assert!(!enable(root, agent, &partial).status.success());
+}
+
+#[test]
+fn panel_gemini_restores_only_owned_hooks_and_keeps_user_preferences() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = root.join(".gemini/settings.json");
+    let empty = hook_status(root, "gemini");
+    assert!(!file.exists());
+    let ready = apply(root, "gemini", &empty);
+    assert_eq!(ready["active"], 2);
+    let mut settings: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let before = settings["hooks"]["BeforeTool"][0]["hooks"][0].clone();
+    assert_eq!(before["timeout"], 3000);
+    assert!(
+        before["command"]
+            .as_str()
+            .unwrap()
+            .ends_with(" hook --agent gemini --native")
+    );
+    settings["hooksConfig"] =
+        json!({"enabled":false, "disabled":["other",before["name"]],"notifications":false});
+    fs::write(&file, settings.to_string()).unwrap();
+    let off = hook_status(root, "gemini");
+    assert_eq!(off["action"], "global");
+    let partial = apply(root, "gemini", &off);
+    assert_eq!(partial["active"], 1);
+    assert_eq!(partial["action"], "enable");
+    assert_eq!(apply(root, "gemini", &partial)["active"], 2);
+    let result: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(result["hooks"], settings["hooks"]);
+    assert_eq!(
+        result["hooksConfig"],
+        json!({"enabled":true,"disabled":["other"],"notifications":false})
+    );
+    settings["hooksConfig"]["enabled"] = json!(true);
+    settings["hooks"]["SessionStart"] =
+        json!([{"hooks":[{"name":before["name"],"type":"command","command":"other"}]}]);
+    fs::write(&file, settings.to_string()).unwrap();
+    let clash = hook_status(root, "gemini");
+    assert_eq!(clash["action"], "review");
+    assert!(!enable(root, "gemini", &clash).status.success());
+    assert_eq!(fs::read_to_string(file).unwrap(), settings.to_string());
+}
+
+#[test]
+fn panel_antigravity_only_enables_dedicated_owlr_hooks_and_never_touches_mcp() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let agent = "antigravity";
+    let file = root.join(".gemini/config/hooks.json");
+    let initial = hook_status(root, agent);
+    assert!(!file.exists());
+    assert_eq!(apply(root, agent, &initial)["active"], 2);
+    let mut config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    config["owlr-ai"]["enabled"] = json!(false);
+    config["other"] = json!({"enabled":false});
+    fs::write(&file, config.to_string()).unwrap();
+    let off = hook_status(root, agent);
+    assert_eq!(off["active"], 0);
+    assert_eq!(off["action"], "enable");
+    let report = owlr(root, &["status"]);
+    assert!(
+        String::from_utf8_lossy(&report.stdout)
+            .lines()
+            .any(|line| line.contains("File hooks") && line.contains("Disabled in user settings"))
+    );
+    assert_eq!(apply(root, agent, &off)["active"], 2);
+    let updated: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(updated["other"], config["other"]);
+    assert!(!file.with_file_name("mcp_config.json").exists());
+    config["owlr-ai"]["PostToolUse"][0]["hooks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"command","command":"external"}));
+    fs::write(&file, config.to_string()).unwrap();
+    let shared = hook_status(root, agent);
+    assert_eq!(shared["action"], "review");
+    assert!(!enable(root, agent, &shared).status.success());
+    assert_eq!(fs::read_to_string(file).unwrap(), config.to_string());
+}
+
+#[test]
+fn panel_invalid_configuration_fails_closed() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for (agent, file, invalid) in [
+        ("claude-code", "claude/settings.json", "{bad"),
+        (
+            "gemini",
+            ".gemini/settings.json",
+            r#"{"hooksConfig":{"disabled":true}}"#,
+        ),
+        (
+            "antigravity",
+            ".gemini/config/hooks.json",
+            r#"{"owlr-ai":{"PostToolUse":"wrong"}}"#,
+        ),
+    ] {
+        let file = root.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, invalid).unwrap();
+        assert!(
+            !owlr(root, &["hooks", "--agent", agent, "--json"])
+                .status
+                .success()
+        );
+        assert!(
+            !enable(root, agent, &json!({"revision":"bad"}))
+                .status
+                .success()
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), invalid);
+    }
 }
 
 #[test]

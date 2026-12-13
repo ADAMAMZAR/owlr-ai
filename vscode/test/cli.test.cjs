@@ -78,10 +78,12 @@ test("the panel compares CLI versions and offers install, update or repair only 
     assert.equal((await check("0.1.9")).action, "Update CLI");
     assert.equal((await check("0.1.10-beta.1")).action, "Update CLI");
     assert.equal((await check("0.1.10")).detail, "Up to date");
+    assert.equal((await check("0.1.10")).canReinstall, true);
+    assert.equal((await check("0.2.0")).canReinstall, false);
     assert.equal((await check("0.2.0")).action, undefined);
 });
 
-test("CLI discovery maps Desktop to Gemini and distinguishes an empty result from errors",
+test("CLI discovery keeps Desktop separate from Gemini CLI and distinguishes empty results from errors",
     { skip: process.platform === "win32" }, async t => {
         const root = await fs.mkdtemp(path.join(os.tmpdir(), "owlr-agents-"));
         t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -91,7 +93,7 @@ test("CLI discovery maps Desktop to Gemini and distinguishes an empty result fro
                 "#!/bin/sh\n[ \"$*\" = 'agents --json' ] || exit 1\necho '" + output + "'\n", { mode: 0o755 });
             return discoverAgents(root);
         };
-        assert.deepEqual(await scan('{"agents":["antigravity","claude-code"]}'), new Set(["gemini", "claude-code"]));
+        assert.deepEqual(await scan('{"agents":["antigravity","claude-code"]}'), new Set(["antigravity", "claude-code"]));
         assert.deepEqual(await scan('{"agents":["gemini"]}'), new Set(["gemini"]));
         assert.deepEqual(await scan('{"agents":[]}'), new Set());
         assert.equal(await scan('{"agents":[42]}'), undefined);
