@@ -6,7 +6,7 @@ export function isCodexSource(source: string): source is Source {
 export type CodexReport = { source: Source; group: string; id?: string; effect?: string };
 type Seen<T> = { group: string; effect?: string; ids: Partial<Record<Source, string | undefined>>; value: T };
 
-/** Match hook and Desktop reports only after a reveal succeeded. Each file version has its own history. */
+/** Match reports for one document version. Pending and completed replays keep separate histories. */
 export class CodexReplays<T> {
     private readonly files = new WeakMap<{ version: number }, { version: number; seen: Seen<T>[] }>();
 
@@ -30,7 +30,13 @@ export class CodexReplays<T> {
             history = { version: doc.version, seen: [] };
             this.files.set(doc, history);
         }
-        history.seen.push({ group: report.group, effect: report.effect, ids: { [report.source]: report.id }, value });
-        if (history.seen.length > 64) history.seen.shift();
+        const seen = history.seen;
+        const entry = { group: report.group, effect: report.effect, ids: { [report.source]: report.id }, value };
+        seen.push(entry);
+        if (seen.length > 64) seen.shift();
+        return () => {
+            const index = seen.indexOf(entry);
+            if (index >= 0) seen.splice(index, 1);
+        };
     }
 }

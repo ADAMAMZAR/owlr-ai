@@ -68,7 +68,7 @@ struct Event<'a> {
 }
 
 /// Session and subagent starts and stops, so the editor can offer a session to
-/// follow before it touches a file.
+/// follow before it touches a file. The end of a turn ends its replays too.
 #[derive(Serialize)]
 struct Lifecycle<'a> {
     version: u8,
@@ -140,6 +140,7 @@ impl ToolHook {
             "SessionEnd" => Some("sessionEnd"),
             "SubagentStart" => Some("subagentStart"),
             "SubagentStop" => Some("subagentStop"),
+            "Stop" => Some("turnEnd"),
             _ => None,
         };
         if let Some(phase) = lifecycle {
@@ -182,14 +183,23 @@ impl ToolHook {
             }
             last_prompt_id(Path::new(self.transcript_path.as_deref()?))
         });
+        // The editor reads how the turn ended from the transcript of the thread
+        // that made the edit: Codex for attribution, Claude Code to notice an
+        // interruption or the end of a session opened in another project.
+        let transcript_path = match (agent, &subagent.agent_id) {
+            (Some("codex"), None) | (Some("claude-code"), None) => self.transcript_path,
+            (Some("claude-code"), Some(id)) => self.transcript_path.and_then(|path| {
+                let path = crate::claude::subagent_transcript(Path::new(&path), id);
+                path.is_file().then(|| path.to_str().map(str::to_owned))?
+            }),
+            _ => None,
+        };
         Some(Forward::Tool(Event {
             version: 1,
             agent,
             session_id: self.session_id,
             turn_id,
-            transcript_path: self
-                .transcript_path
-                .filter(|_| agent == Some("codex") && subagent.agent_id.is_none()),
+            transcript_path,
             cwd: self.cwd,
             tool_use_id,
             phase,

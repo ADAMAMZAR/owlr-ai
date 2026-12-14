@@ -13,6 +13,8 @@ concurrency:
 
 jobs:
   build:
+    env:
+      OWLR_BUILD: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'release' || 'test' }}
     strategy:
       fail-fast: false
       matrix:

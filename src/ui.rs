@@ -59,6 +59,11 @@ const GROUPS: &[(&str, &[Command])] = &[
                 "preview FILE [FIRST LAST]",
             ),
             Command(
+                "live",
+                "Preview a Codex patch from stdin or follow app-server events",
+                "live [--events]",
+            ),
+            Command(
                 "selection",
                 "Print the current VS Code selection as JSON",
                 "selection",

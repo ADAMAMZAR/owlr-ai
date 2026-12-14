@@ -11,6 +11,8 @@ perspective. This guide applies to the whole repository.
 | --- | --- |
 | CLI arguments, status or watch switches | `src/main.rs` dispatches commands. `src/watch.rs` owns the per-user watch markers. |
 | Agent setup or hook installation | `src/setup.rs` and `src/setup/`. The installed agent skill comes from `skills/owlr-ai/SKILL.md`, embedded at compile time. |
+| Live writing with Claude Code | `plugins/claude-code/` is the Claude Code plugin, embedded and installed by `src/setup/live.rs`. Test it with `claude plugin test plugins/claude-code`. It feeds `src/live.rs`, then `vscode/src/live.ts`. |
+| Live previews with Codex | `src/codex_live.rs` forwards patch sections from the agent skill or app-server notifications to `vscode/src/codex-live.ts`. Confirmations use the usual hook and Desktop paths. |
 | Hook events or editor communication | Follow an event from `src/hook.rs` through `src/listener.rs` to `vscode/src/extension.ts`. For selection requests also check `vscode/src/selection.ts`. |
 | Edit grouping, replay or follow mode | In `vscode/src/`, start with `groups.ts`, `patch.ts`, `replay.ts`, `playback.ts` or `follow.ts`. VS Code commands and settings are declared in `vscode/package.json`. |
 | A terminal command, its output or exit status | `src/terminal.rs`, `vscode/src/terminal.ts` and `vscode/shell/` cover the editor path. `src/standalone/` implements the Windows fallback. |
@@ -44,6 +46,7 @@ the repository root and npm commands in `vscode/`.
 | --- | --- |
 | Rust CLI | `cargo test --locked`. For a focused run, use an integration target such as `cargo test --locked --test watch` or `cargo test --locked --test setup`. Use `cargo clippy --all-targets --locked` for lint feedback. |
 | VS Code extension | Run `npm ci`, then `npm test`. This compiles TypeScript and runs the Node tests. To iterate on one suite, run `npm run build` and then, for example, `node --test test/watch.test.cjs`. |
+| Live previews | `cargo build --locked`, then `npm run test:host`. It opens a separate VS Code with temporary settings and simulated agents. Set `VSCODE_EXECUTABLE` outside macOS. |
 | CLI/editor interaction | Run both suites and exercise the changed command with the extension connected to a trusted local workspace. Report which editor and operating system you used for the manual check. |
 | Map extraction | `cargo test --locked --test map -- --nocapture`. The ground-truth check uses `../owlr-map-lab` or `OWLR_MAP_LAB` and reports a skip when the lab is absent. |
 

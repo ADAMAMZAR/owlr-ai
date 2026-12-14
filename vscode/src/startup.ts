@@ -18,6 +18,7 @@ export class OwlStatus implements vscode.Disposable {
     private timer?: NodeJS.Timeout;
     private disposed = false;
     private label?: string;
+    private notice?: string;
     private frames = wakeFrames;
     private frame = 0;
     // VS Code is still painting the window when "*" activation runs, so a
@@ -41,6 +42,14 @@ export class OwlStatus implements vscode.Disposable {
         this.paint();
     }
 
+    // Mark the item while something in the panel needs the user's attention.
+    notify(notice?: string) {
+        if (this.disposed || this.notice === notice) return;
+        this.notice = notice;
+        this.item.tooltip = notice;
+        this.paint();
+    }
+
     private schedule() {
         this.timer = setTimeout(() => this.advance(), this.frames[this.frame][1]);
     }
@@ -61,8 +70,8 @@ export class OwlStatus implements vscode.Disposable {
 
     private paint() {
         const settled = this.label !== undefined && this.played && !this.timer;
-        if (settled) this.item.accessibilityInformation = { label: this.label! };
-        const text = settled ? `$(owlr-owl) ${this.label}`
+        if (settled) this.item.accessibilityInformation = { label: [this.label, this.notice].filter(Boolean).join(". ") };
+        const text = settled ? `$(owlr-owl) ${this.label}${this.notice ? " $(bell-dot)" : ""}`
             : this.timer ? `$(owlr-${this.frames[this.frame][0]})` : "$(owlr-owl)";
         if (this.item.text !== text) this.item.text = text;
     }

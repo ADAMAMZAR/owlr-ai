@@ -216,6 +216,7 @@ fn subagent_events_and_lifecycle_carry_the_subagent() {
         r#"{"agentType":"Explore","description":"Find the parser\nsecond line"}"#,
     )
     .unwrap();
+    std::fs::write(subagents.join("agent-a1b2.jsonl"), "").unwrap();
     let base = json!({
         "session_id": "session", "cwd": "/demo",
         "transcript_path": transcript.to_str().unwrap()
@@ -242,6 +243,11 @@ fn subagent_events_and_lifecycle_carry_the_subagent() {
     assert_eq!(edit["agent_type"], "Explore");
     assert_eq!(edit["agent_title"], "Find the parser");
     assert_eq!(edit["phase"], "finished");
+    // Each thread ends in its own transcript.
+    assert_eq!(
+        edit["transcript_path"],
+        json!(subagents.join("agent-a1b2.jsonl"))
+    );
 
     let main = deliver(
         &listener,
@@ -253,6 +259,7 @@ fn subagent_events_and_lifecycle_carry_the_subagent() {
     );
     assert_eq!(main.get("agent_id"), None);
     assert_eq!(main.get("agent_title"), None);
+    assert_eq!(main["transcript_path"], json!(transcript));
 
     let start = deliver(
         &listener,
@@ -276,6 +283,20 @@ fn subagent_events_and_lifecycle_carry_the_subagent() {
     assert_eq!(session["phase"], "sessionStart");
     assert_eq!(session["session_title"], "Refactor");
     assert_eq!(session["agent"], "codex");
+
+    let stop = deliver(
+        &listener,
+        "claude-code",
+        &with(json!({
+            "hook_event_name": "Stop", "stop_hook_active": false,
+            "last_assistant_message": "private-response-sentinel"
+        })),
+    );
+    assert_eq!(stop["kind"], "lifecycle");
+    assert_eq!(stop["phase"], "turnEnd");
+    assert_eq!(stop["session_id"], "session");
+    assert_eq!(stop.get("agent_id"), None);
+    assert!(!stop.to_string().contains("private-response-sentinel"));
 
     // An unsafe subagent id never reaches the file system, and a subagent
     // lifecycle event without an id is dropped.

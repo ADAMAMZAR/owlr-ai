@@ -38,7 +38,7 @@ struct Hook {
     conversation_id: String,
     workspace_paths: Vec<PathBuf>,
     cwd: PathBuf,
-    tool_call: ToolCall,
+    tool_call: Option<ToolCall>,
     #[serde(default)]
     error: Option<String>,
 }
@@ -84,25 +84,37 @@ impl Hook {
     fn forward(self) -> Option<()> {
         if !self.model_name.to_ascii_lowercase().starts_with("gemini")
             || self.conversation_id.is_empty()
-            || self.tool_call.id.is_empty()
         {
             return None;
         }
+        let roots = self
+            .workspace_paths
+            .iter()
+            .filter(|root| root.is_absolute())
+            .filter_map(|root| root.canonicalize().ok());
+        // Also sent when the user cancels. Either editor may be playing an edit.
+        if self.hook_event_name == "Stop" {
+            for root in roots {
+                for editor in [Editor::Antigravity, Editor::VsCode] {
+                    if let Ok(stream) = editor.connect(&root) {
+                        send_turn_end(stream, &self.conversation_id, &root);
+                    }
+                }
+            }
+            return Some(());
+        }
+        let tool_call = self.tool_call.filter(|call| !call.id.is_empty())?;
         let failed = self.error.is_some_and(|s| !s.is_empty());
-        let phase = match (self.hook_event_name.as_str(), self.tool_call.name.as_str()) {
+        let phase = match (self.hook_event_name.as_str(), tool_call.name.as_str()) {
             ("PostToolUse", "read_file") if !failed => Phase::Read,
             ("PreToolUse", "write_file" | "edit_file") => Phase::Before,
             ("PostToolUse", "write_file" | "edit_file") if failed => Phase::Failed,
             ("PostToolUse", "write_file" | "edit_file") => Phase::After,
             _ => return None,
         };
-        let args = self.tool_call.args;
+        let args = tool_call.args;
         let path = resolve_target(&self.cwd.join(args.path?))?;
-        let root = self
-            .workspace_paths
-            .iter()
-            .filter(|root| root.is_absolute())
-            .filter_map(|root| root.canonicalize().ok())
+        let root = roots
             .filter(|root| path.starts_with(root))
             .max_by_key(|root| root.components().count())?;
         let lines = match (args.start_line, args.end_line) {
@@ -116,7 +128,7 @@ impl Hook {
             phase,
             path,
             conversation: self.conversation_id,
-            call: self.tool_call.id,
+            call: tool_call.id,
             lines,
         };
         let mut delivered = false;
@@ -150,8 +162,8 @@ struct CliHook {
     session_id: String,
     cwd: PathBuf,
     hook_event_name: String,
-    tool_name: String,
-    tool_input: CliInput,
+    tool_name: Option<String>,
+    tool_input: Option<CliInput>,
     tool_response: Option<CliResponse>,
 }
 
@@ -170,7 +182,13 @@ impl CliHook {
         if self.session_id.is_empty() || !self.cwd.is_absolute() {
             return None;
         }
-        let phase = match (self.hook_event_name.as_str(), self.tool_name.as_str()) {
+        if self.hook_event_name == "AfterAgent" {
+            let stream = listener::connect(&self.cwd).ok()?;
+            send_turn_end(stream, &self.session_id, &self.cwd);
+            return Some(());
+        }
+        let tool = self.tool_name?;
+        let phase = match (self.hook_event_name.as_str(), tool.as_str()) {
             ("BeforeTool", "replace" | "write_file") => Phase::Before,
             ("AfterTool", tool) => match (tool, self.tool_response?.error.is_some()) {
                 ("read_file", false) => Phase::Read,
@@ -181,13 +199,13 @@ impl CliHook {
             _ => return None,
         };
         let root = self.cwd.canonicalize().ok()?;
-        let path = resolve_target(&root.join(self.tool_input.file_path))?;
+        let path = resolve_target(&root.join(self.tool_input?.file_path))?;
         if !path.starts_with(&root) {
             return None;
         }
         let event = Event {
             phase,
-            call: format!("cli:{}:{}", self.tool_name, path.display()),
+            call: format!("cli:{tool}:{}", path.display()),
             conversation: self.session_id,
             path,
             lines: None,
@@ -212,6 +230,16 @@ pub(crate) fn cli_hook() {
     }
     // No decision: leave Gemini's normal tool permissions in effect.
     println!("{{}}");
+}
+
+fn send_turn_end(stream: TcpStream, session: &str, cwd: &Path) {
+    listener::send_frame(
+        stream,
+        &serde_json::json!({
+            "version": 1, "kind": "lifecycle", "phase": "turnEnd", "agent": "gemini",
+            "session_id": session, "cwd": cwd
+        }),
+    );
 }
 
 fn send_read(stream: TcpStream, event: &Event) {
@@ -262,12 +290,15 @@ impl EditorSnapshots {
 
 pub(crate) fn hook() {
     let input = serde_json::from_reader::<_, Hook>(io::stdin().lock());
-    let pre = input
-        .as_ref()
-        .is_ok_and(|h| h.hook_event_name == "PreToolUse");
+    let reply = match input.as_ref().map(|h| h.hook_event_name.as_str()) {
+        // "allow" continues the normal permission checks even when no panel is open.
+        Ok("PreToolUse") => r#"{"decision":"allow"}"#,
+        // Any decision other than "continue" lets the agent stop.
+        Ok("Stop") => r#"{"decision":"stop"}"#,
+        _ => "{}",
+    };
     if let Ok(hook) = input {
         hook.forward();
     }
-    // "allow" continues the normal permission checks even when no panel is open.
-    println!("{}", if pre { r#"{"decision":"allow"}"# } else { "{}" });
+    println!("{reply}");
 }

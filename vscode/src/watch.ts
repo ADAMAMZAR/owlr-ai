@@ -21,6 +21,9 @@ export function watchSetting(target: "terminal" | "vscode", onChange: (enabled: 
         }
     }
     let watcher: FSWatcher | undefined;
+    // macOS starts watching a moment after this call returns, and a switch in
+    // between would go unnoticed until the next one.
+    const recheck = setTimeout(refresh, 1000).unref();
     function poll() {
         watcher?.close();
         watcher = undefined;
@@ -49,6 +52,7 @@ export function watchSetting(target: "terminal" | "vscode", onChange: (enabled: 
         });
     }
     return { set, dispose() {
+        clearTimeout(recheck);
         if (watcher) watcher.close();
         else unwatchFile(marker, refresh);
     } };

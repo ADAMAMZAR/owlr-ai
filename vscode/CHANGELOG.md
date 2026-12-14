@@ -2,17 +2,50 @@
 
 ## Unreleased
 
+- The controls group playback and sessions under **Live**, app connections
+  under **Agents**, and preferences and CLI updates under **Settings**.
+  Select the **TEST** badge to jump to **Versions & updates**.
+- The controls identify test builds of the extension and CLI separately,
+  distinguish same-version binaries and flag listeners awaiting a reload.
+- The Owlr controls load in one document and reopen in the same editor group
+  after a window reload, with the current settings and sessions.
+- **Auto** typing speed follows the amount of text still to show, queued files
+  included: large edits start quickly and settle into natural typing.
+  Duplicate reports of an edit no longer speed up playback.
+  Auto switches to the saved files as soon as Codex reports completion.
+  For other agents, Auto finishes typing in at most two seconds, including
+  when you interrupt Claude Code. It also
+  responds to session and subagent end events. For Claude Code, Gemini CLI and
+  Antigravity Desktop, update the CLI and choose **Set up hooks** under
+  **Agents** to add the new event.
+  Choose **Typing speed** in the Owlr panel
+  or status bar to switch to **Manual**. Existing numeric speeds stay in effect.
+- **Live writing** with Claude Code: in **Auto**, edits appear while the model
+  generates them, before the file is saved. If you already use Owlr with
+  Claude Code, a one-time notification offers to turn it on: it updates the CLI
+  if needed and adds a small Claude Code plugin. You can also choose **Set up
+  hooks** under **Agents**. Start a new session afterwards.
+- Codex Desktop can preview edits in blocks with the updated **owlr-ai**
+  skill and **Auto**. Clients that receive native patch updates can forward
+  them with `owlr live --events`. Unavailable or incomplete previews fall
+  back to replay of the confirmed edit.
 - Check, install and re-enable Owlr hooks for Claude Code, Gemini CLI and
-  Antigravity Desktop under **All projects**. Follow Gemini CLI file reads
+  Antigravity Desktop under **Agents**. Follow Gemini CLI file reads
   and edits directly in VS Code.
+- Switching editor or terminal watch right after a window opens is no longer
+  missed on macOS.
 - **Last AI Changes** filters saved groups and files to the open workspace
   folders and uses the Codex prompt from the turn that made the edit.
+- On macOS, Owlr finds the Claude Code that Claude Desktop installs, even
+  without a `claude` command in PATH.
+- When a new agent is installed and still needs its hooks, the **Agents** tab
+  shows a badge and the status bar item a bell until you open the tab.
 - The Owlr panel disables undetected agents and picks up installations and
   removals while it is open. Run `owlr agents --json` to see what the CLI found.
 - Install the global CLI from the panel after dismissing setup, or choose
   **Check for Updates** to compare it with the bundled CLI and install a
   newer copy.
-- Check the status of Owlr’s five Codex hooks in **All projects** and
+- Check the status of Owlr’s five Codex hooks under **Agents** and
   re-enable them together. Review new hooks before approving them.
 - Live previews, replays and files opened from **Last AI Changes** stay in
   the code editor when the Owlr panel has focus.

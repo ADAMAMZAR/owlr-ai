@@ -66,12 +66,17 @@ test("the panel compares CLI versions and offers install, update or repair only 
     });
     const installed = installedCli();
     const bundle = path.join(root, "bin", path.basename(installed));
-    const check = current => inspectCli(root, async file => file === bundle ? "0.1.10" : current);
+    const check = current => inspectCli(root, async file => file === bundle
+        ? { version: "0.1.10", build: "test" } : current && { version: current });
     assert.equal((await check("0.1.2")).action, undefined);
     await fs.mkdir(path.dirname(bundle));
     await fs.writeFile(bundle, "");
     if (process.platform === "win32") await fs.writeFile(path.join(root, "bin", "owlr-setup.exe"), "");
     assert.equal((await check()).action, "Install CLI Globally");
+    const bundled = await check();
+    assert.equal(bundled.label, "Bundled v0.1.10");
+    assert.equal(bundled.build.channel, "Test");
+    assert.equal(bundled.bundled, undefined);
     await fs.mkdir(path.dirname(installed), { recursive: true });
     await fs.writeFile(installed, "");
     assert.equal((await check()).action, "Reinstall CLI");
@@ -81,7 +86,81 @@ test("the panel compares CLI versions and offers install, update or repair only 
     assert.equal((await check("0.1.10")).canReinstall, true);
     assert.equal((await check("0.2.0")).canReinstall, false);
     assert.equal((await check("0.2.0")).action, undefined);
+    // Same semver is not evidence that installing the VSIX updated the global CLI.
+    await fs.writeFile(installed, "previous build");
+    const different = await check("0.1.10");
+    assert.equal(different.label, "Global v0.1.10");
+    assert.equal(different.build.channel, "Unmarked");
+    assert.equal(different.bundled.build.channel, "Test");
+    assert.notEqual(different.build.id, different.bundled.build.id);
+    assert.equal(different.detail, "Same version, different builds.");
+    assert.equal(different.action, undefined);
+    const local = await inspectCli(root, async file => ({
+        version: "0.1.10", build: file === installed ? "Auto" : "release"
+    }));
+    assert.equal(local.build.channel, "Test");
+    assert.equal(local.build.name, "Auto");
+    assert.equal(local.bundled.build.channel, "Release");
 });
+
+test("CLI checks share probes, retry failures and notice an atomic same-size replacement", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "owlr-probe-"));
+    const original = process.env.CARGO_HOME;
+    process.env.CARGO_HOME = root;
+    t.after(async () => {
+        if (original === undefined) delete process.env.CARGO_HOME;
+        else process.env.CARGO_HOME = original;
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const file = installedCli();
+    await fs.mkdir(path.dirname(file));
+    await fs.writeFile(file, "first");
+    let attempts = 0;
+    const reader = async file => {
+        if (++attempts === 1) return undefined;
+        return { version: "1.0.0", build: await fs.readFile(file, "utf8") };
+    };
+    const check = () => inspectCli(path.join(root, "universal"), reader);
+    assert.equal((await check()).build, undefined);
+    const [a, b] = await Promise.all([check(), check()]);
+    assert.equal(a.build.name, "first");
+    assert.deepEqual(b, a);
+    assert.deepEqual(await check(), a);
+    assert.equal(attempts, 2);
+    await fs.writeFile(file + ".next", "other");
+    await fs.rename(file + ".next", file);
+    const updated = await check();
+    assert.equal(updated.build.name, "other");
+    assert.notEqual(updated.build.id, a.build.id);
+    assert.equal(attempts, 3);
+});
+
+test("the panel reads the CLI's own test label and still accepts legacy --version",
+    { skip: process.platform === "win32" }, async t => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), "owlr-build-"));
+        const original = process.env.CARGO_HOME;
+        process.env.CARGO_HOME = root;
+        t.after(async () => {
+            if (original === undefined) delete process.env.CARGO_HOME;
+            else process.env.CARGO_HOME = original;
+            await fs.rm(root, { recursive: true, force: true });
+        });
+        const cli = installedCli();
+        await fs.mkdir(path.dirname(cli));
+        await fs.writeFile(cli, `#!/bin/sh
+[ "$*" = "--version --json" ] || exit 1
+echo '{"version":"1.0.0-beta.2+local","build":"Timing"}'
+`, { mode: 0o755 });
+        const active = await inspectCli(path.join(root, "universal"));
+        assert.equal(active.label, "Global v1.0.0-beta.2");
+        assert.equal(active.build.channel, "Test");
+        assert.equal(active.build.name, "Timing");
+        assert.match(active.build.id, /^[a-f0-9]{8}$/);
+        await fs.writeFile(cli, '#!/bin/sh\n[ "$*" = "--version" ] || exit 1\necho "owlr 1.0.0+local"\n');
+        const legacy = await inspectCli(path.join(root, "universal"));
+        assert.equal(legacy.build.channel, "Unmarked");
+        assert.equal(legacy.label, "Global v1.0.0");
+    });
 
 test("CLI discovery keeps Desktop separate from Gemini CLI and distinguishes empty results from errors",
     { skip: process.platform === "win32" }, async t => {
@@ -93,9 +172,11 @@ test("CLI discovery keeps Desktop separate from Gemini CLI and distinguishes emp
                 "#!/bin/sh\n[ \"$*\" = 'agents --json' ] || exit 1\necho '" + output + "'\n", { mode: 0o755 });
             return discoverAgents(root);
         };
-        assert.deepEqual(await scan('{"agents":["antigravity","claude-code"]}'), new Set(["antigravity", "claude-code"]));
-        assert.deepEqual(await scan('{"agents":["gemini"]}'), new Set(["gemini"]));
-        assert.deepEqual(await scan('{"agents":[]}'), new Set());
+        assert.deepEqual(await scan('{"agents":["antigravity","claude-code"]}'), new Map([["antigravity", "cli"], ["claude-code", "cli"]]));
+        assert.deepEqual(await scan('{"agents":["claude-code","codex"],"desktop":["claude-code"]}'),
+            new Map([["claude-code", "desktop"], ["codex", "cli"]]));
+        assert.deepEqual(await scan('{"agents":["gemini"]}'), new Map([["gemini", "cli"]]));
+        assert.deepEqual(await scan('{"agents":[]}'), new Map());
         assert.equal(await scan('{"agents":[42]}'), undefined);
         assert.equal(await scan("unknown command"), undefined);
     });

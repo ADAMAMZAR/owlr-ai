@@ -40,6 +40,27 @@ pub(super) const AGENTS: [Agent; 3] = [
     DESKTOP,
 ];
 
+#[cfg(target_os = "macos")]
+const CLAUDE_APP: &str = "claude.app/Contents/MacOS";
+
+#[cfg(target_os = "macos")]
+fn subdirectories(path: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+    std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+}
+
+/// Whether an executable ships inside a macOS app instead of a separate CLI.
+pub(super) fn in_desktop_app(path: &Path) -> bool {
+    cfg!(target_os = "macos")
+        && path
+            .ancestors()
+            .any(|dir| dir.extension().is_some_and(|ext| ext == "app"))
+}
+
 impl Agent {
     pub fn report_installation(self, row_label: &str) {
         let found = self.discover();
@@ -165,6 +186,19 @@ impl Agent {
             {
                 dirs.push(apps.join("Codex.app/Contents/Resources"));
                 dirs.push(apps.join("ChatGPT.app/Contents/Resources/codex-cli/bin"));
+            }
+        }
+        // Claude Desktop downloads its own Claude Code and leaves PATH unchanged.
+        // The app also works without it, so look for the executable itself.
+        #[cfg(target_os = "macos")]
+        if self.id == "claude-code"
+            && let Some(home) = env::home_dir()
+        {
+            let versions = home.join("Library/Application Support/Claude/claude-code");
+            for version in subdirectories(&versions) {
+                dirs.push(version.join(CLAUDE_APP));
+                // Current releases add a folder for each build of a version.
+                dirs.extend(subdirectories(&version).map(|build| build.join(CLAUDE_APP)));
             }
         }
         if let Some(path) = dirs.iter().find_map(|dir| self.at(dir)) {

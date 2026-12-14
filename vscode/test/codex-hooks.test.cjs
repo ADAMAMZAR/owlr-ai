@@ -112,7 +112,8 @@ test("Codex-wide hook support is a separate, explicitly labelled action", async 
     f.client.request = (method, params) => method === "config/read"
         ? { config: { features: { hooks: false } } } : request(method, params);
     const status = await f.inspect();
-    assert.equal(status.action, "Enable Codex hooks");
+    assert.equal(status.label, "Disabled for account");
+    assert.equal(status.action, "Enable hooks for this account");
     assert.match(status.detail, /other trusted hooks/);
     await f.enable(status);
     assert.deepEqual(f.writes[0].edits, [{ keyPath: "features.hooks", value: true, mergeStrategy: "replace" }]);

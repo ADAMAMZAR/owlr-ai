@@ -4,9 +4,14 @@ import { realpath, readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { resolveEdits, FileChange, toolChanges } from "./patch";
-import { isInside, workspaceFile } from "./workspace";
+import { isInside, futureFile, workspaceFile } from "./workspace";
 import { codexEditKey, Replay } from "./replay";
-import { CodexReplays, isCodexSource } from "./codex-replays";
+import { isCodexSource } from "./codex-replays";
+import { ReplayQueue } from "./replay-queue";
+import { CodexTurns } from "./codex-turns";
+import { CodexDraft, draftResult } from "./codex-live";
+import { ClaudeTurns } from "./claude-turns";
+import { Live, LiveEdit, LiveEdits } from "./live";
 import { Playback } from "./playback";
 import { followDesktop } from "./desktop";
 import { CodexConnection } from "./codex-client";
@@ -16,7 +21,7 @@ import { Agent, Groups } from "./groups";
 import { gitSnapshot, Snapshot } from "./group-git";
 import { AgentTerminal, TerminalAgent } from "./terminal";
 import { TerminalPool } from "./terminal-pool";
-import { ago, defaultFollow, FollowTarget, MAIN, names, Origin, projectFollow, STICKY_MS, providerName, sameTarget, Tracker, validProvider } from "./follow";
+import { ago, defaultFollow, FollowTarget, isFinished, MAIN, names, Origin, projectFollow, STICKY_MS, providerName, sameTarget, Tracker, validProvider } from "./follow";
 import type { OwlStatus } from "./startup";
 import { registerSendTo } from "./send-to";
 import { owlrRunner, pruneSnapshots, StructureTracker } from "./structure";
@@ -26,15 +31,18 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { resolveCli } from "./cli";
 import { registerCli } from "./cli-setup";
+import { LiveOffer } from "./live-offer";
 import { Controls } from "./controls";
 import { watchVsCodeSetting } from "./watch";
 
-/** An edit received this long ago is shown as a result: the agent has moved on. */
-const STALE_EDIT_MS = 10_000;
 /** A file preview this old no longer shows what the agent is doing. */
 const STALE_PREVIEW_MS = 3_000;
-/** The shortest animation, however far behind the playback is. */
-const MIN_EDIT_MS = 500;
+/** An edit that waited this long opens at its result. */
+const STALE_EDIT_MS = 10_000;
+
+/** What an accepted event knew on receipt. `finished` follows the activity of
+ * that moment: a later turn of the same session cannot revive its replays. */
+type Receipt = { canReveal: () => boolean; receivedAt: number; finished: () => boolean };
 
 let extensionPath = "";
 
@@ -167,21 +175,20 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
     let generation = 0;
     let lastTyped = 0;
     let disposed = false;
-    let queue = Promise.resolve();
+    const queue = new ReplayQueue<{ uri: string; line: number; snapshot?: Snapshot }>(e => log.warn(String(e)));
     const recentClaude = new WeakMap<vscode.TextDocument, { version: number; ranges: string; at: number }>();
-    const codexReplays = new CodexReplays<{ uri: string; line: number; snapshot?: Snapshot }>();
     // The status changes on events and when activity ages out. One timer, armed
     // only while something can still expire: an idle editor runs no code.
     let statusTimer: NodeJS.Timeout | undefined;
     const controls = new Controls(context, followChoices, setFollow, status,
-        enabled => editorWatch.set(owlrExecutable(), enabled));
-    registerCli(context, () => controls.checkCli());
+        enabled => editorWatch.set(owlrExecutable(), enabled), () => liveOffer.show());
+    const liveOffer: LiveOffer = new LiveOffer(context, registerCli(context, () => controls.checkCli()));
     function updateStatus() {
         const now = Date.now();
         const target = tracker.target;
         controls.update({ connected: ready.size, folders: vscode.workspace.workspaceFolders?.length ?? 0,
             starting: starting.size > 0, editor: watchEnabled, current: target, name: tracker.describe(target),
-            defaultTarget: globalTarget, inherited: localTarget === undefined });
+            defaultTarget: globalTarget, inherited: localTarget === undefined, speed: playback.speedLabel });
         clearTimeout(statusTimer);
         const next = disposed ? undefined : tracker.nextChange(now);
         statusTimer = next === undefined ? undefined : setTimeout(updateStatus, next);
@@ -197,54 +204,226 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
     function observe(origin: Origin, details: Parameters<Tracker["observe"]>[1]) {
         if (tracker.observe(origin, details)) saveActivity();
     }
-    // Edits queued or playing. The playback shortens each animation by the
-    // edits waiting behind it, so the editor keeps pace with the agent instead
-    // of typing on long after the agent has finished.
-    let pendingEdits = 0;
-    function enqueue(origin: Origin, stopped: () => boolean, edit: boolean,
-        run: (canReveal: () => boolean, receivedAt: number) => Promise<void>) {
+    function enqueue(origin: Origin, stopped: () => boolean,
+        turn: { finished(): boolean } | undefined, run: (receipt: Receipt) => Promise<void>) {
         const accepted = tracker.accept(origin);
         updateStatus();
         if (!accepted) return;
         const received = generation, receivedAt = Date.now();
         const canReveal = () => received === generation && !disposed && !stopped() && Date.now() - lastTyped > 1200;
-        if (edit) pendingEdits++;
-        queue = queue.then(() => canReveal() ? run(canReveal, receivedAt) : undefined).catch(e => log.warn(String(e)))
-            .finally(() => { if (edit) pendingEdits--; });
-    }
-    function maxEditMs() {
-        return 1000 * Math.max(1, Math.min(120, vscode.workspace.getConfiguration("owlr").get<number>("maxSecondsPerEdit", 6)));
+        const activity = origin.agent && origin.session ? tracker.entry(origin.agent, origin.session, origin.subagent) : undefined;
+        const finished = () => isFinished(activity) || !!turn?.finished();
+        queue.prepare(() => canReveal() ? run({ canReveal, receivedAt, finished }) : undefined);
     }
 
-    async function receiveHook(root: string, event: ReturnType<typeof JSON.parse>, origin: Origin, canReveal: () => boolean, receivedAt: number) {
+    async function showPreview(event: ReturnType<typeof JSON.parse>, { canReveal, receivedAt }: Receipt) {
+        // While the playback catches up, previews of files the agent read long ago only slow it down.
+        if (!canReveal() || Date.now() - receivedAt > STALE_PREVIEW_MS) return;
+        const span = event.lines;
+        if (span !== null && !(Array.isArray(span) && span.length === 2 && span.every(Number.isSafeInteger)
+            && span[0] >= 1 && span[1] >= span[0])) return;
+        const target = await workspaceDocument(event.path);
+        if (!target || target.doc.isDirty || !canReveal()) return;
+        const { doc } = target;
+        clearPreview();
+        const editor = event.reason === "beforeEdit" ? await playback.preview(doc)
+            : await vscode.window.showTextDocument(doc, { viewColumn: editorColumn(), preview: true, preserveFocus: true });
+        if (!canReveal()) {
+            if (event.reason === "beforeEdit") await playback.closePreview(doc);
+            return;
+        }
+        editor.setDecorations(mark, []);
+        recentClaude.delete(doc);
+        previewEditor = editor;
+        if (event.reason === "beforeEdit") previewDocument = doc;
+        const end = span ? Math.min(span[1], doc.lineCount) : 0;
+        if (span && span[0] <= end) {
+            const range = new vscode.Range(doc.lineAt(span[0] - 1).range.start, doc.lineAt(end - 1).range.end);
+            editor.setDecorations(event.reason === "read" ? readMark : intentMark, [range]);
+            editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+        }
+        log.info("Preview", event.reason, vscode.workspace.asRelativePath(doc.uri), span && span[0] <= end ? `${span[0]}-${end}` : "");
+    }
+
+    // One that cannot be shown while it is written falls back to a replay.
+    const lives = new LiveEdits();
+    const drafts = new Map<string, { draft: CodexDraft; timer: NodeJS.Timeout; root: string }>();
+    function removeDraft(file: string, close = true) {
+        const entry = drafts.get(file);
+        if (!entry) return;
+        clearTimeout(entry.timer);
+        drafts.delete(file);
+        if (close) void queue.append(async () => {
+            if (!drafts.has(file) && !lives.awaits(file)) await playback.closePreview({ uri: vscode.Uri.file(file) });
+        });
+    }
+
+    /** Patches that failed or were replaced. One of their frames can still arrive late. */
+    const endedDrafts = new Set<string>();
+    function endDrafts(match: (draft: CodexDraft) => boolean) {
+        for (const [file, { draft }] of drafts) {
+            if (!match(draft)) continue;
+            if (draft.item) endedDrafts.add(draft.thread + "/" + draft.item);
+            removeDraft(file);
+        }
+    }
+
+    async function receiveDraft(root: string, event: ReturnType<typeof JSON.parse>, origin: Origin,
+        stopped: () => boolean, turns: CodexTurns) {
+        const { thread_id: thread, tool_use_id: item, diff, added } = event;
+        if (event.phase === "cancelled") {
+            if (item) endDrafts(draft => draft.thread === thread && draft.item === item);
+            return;
+        }
+        const ended = () => !!item && endedDrafts.has(thread + "/" + item);
+        if (!playback.auto || !origin.session || !thread || typeof thread !== "string" || typeof diff !== "string"
+            || typeof added !== "boolean" || typeof event.path !== "string" || !path.isAbsolute(event.path)) return;
+        const received = generation;
+        const target = await futureFile(event.path, folderMonitors.keys());
+        if (target?.root !== root) return;
+        const { file } = target, uri = vscode.Uri.file(file);
+        const dirty = () => vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.uri.toString() === uri.toString());
+        const allowed = () => received === generation && !disposed && !stopped() && playback.auto
+            && Date.now() - lastTyped > 1200 && !dirty() && !ended();
+        if (!allowed() || !tracker.accept(origin)) return;
+        endDrafts(draft => draft.replacedBy(thread, item));
+        const prior = drafts.get(file);
+        const turn = event.turn_id ?? prior?.draft.turn;
+        if (prior && !prior.draft.matches(thread, turn, item)) return;
+        const original = prior ? prior.draft.original : await readFile(file, "utf8")
+            .then(text => text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n"))
+            .catch(error => { if (error.code !== "ENOENT") throw error; return undefined; });
+        if (!allowed() || drafts.get(file) !== prior) return;
+        const next = draftResult(original, added, diff);
+        if (next === undefined || next === original) return;
+        const draft = prior?.draft ?? new CodexDraft(thread, turn, item, original, next);
+        if (prior) {
+            prior.timer.refresh();
+            if (!draft.update(next)) return;
+        } else {
+            // Start displaying immediately, even if turn history is unavailable.
+            if (!turn) void turns.active(thread).then(id => { draft.turn = id; });
+            const started = Date.now();
+            const timer = setTimeout(async () => {
+                // Other files in this patch may take longer than the idle
+                // timeout. Keep the preview only while its own turn is active.
+                const active = draft.turn && await turns.active(thread);
+                if (drafts.get(file)?.draft !== draft) return;
+                if (active && active === draft.turn && Date.now() - started < 600_000) timer.refresh();
+                else removeDraft(file);
+            }, 30_000);
+            drafts.set(file, { draft, root, timer });
+        }
+        observe(origin, { file });
+        updateStatus();
+        log.info("Codex draft", path.relative(root, file), next.length);
+        if (draft.playing) return;
+        draft.playing = true;
+        const valid = () => drafts.get(file)?.draft === draft && allowed()
+            && !(draft.turn && turns.get(thread + "/" + draft.turn)?.finished());
+        void queue.append(async () => {
+            try {
+                if (!valid()) return;
+                clearPreview();
+                if (!await playback.live({ uri }, draft, "Codex", valid, tracker.cursorLabel(origin)) && valid()) removeDraft(file);
+            } finally {
+                draft.playing = false;
+                if (!valid() && drafts.get(file)?.draft === draft) removeDraft(file);
+            }
+        });
+    }
+    /** Files whose confirmed edits stay in the live frame until the last one is applied. */
+    const held = new Set<string>();
+    /** After an edit is applied or cancelled, its preview gives way to the last one
+     * still waiting on the file. Without any, it closes. */
+    async function settleLive(file: string) {
+        const waiting = lives.all().filter(live => live.file === file);
+        if (waiting.some(live => live.playing)) return;
+        const uri = vscode.Uri.file(file);
+        const below = waiting.reverse().find(live => live.shown);
+        if (below) {
+            if (playback.snapshot({ uri }) !== undefined) playback.replace({ uri }, below.edit.text);
+            return;
+        }
+        const applied = held.delete(file);
+        if (playback.snapshot({ uri }) === undefined) return;
+        if (applied && Date.now() - lastTyped > 1200) {
+            await vscode.window.showTextDocument(uri, { viewColumn: editorColumn(), preview: false, preserveFocus: true });
+        }
+        await playback.closePreview({ uri });
+    }
+    function dropLive(id: string) {
+        const live = lives.drop(id);
+        if (live) void queue.append(() => settleLive(live.file));
+    }
+    function dropLives(match: (live: Live) => boolean) { lives.ids(match).forEach(dropLive); }
+    async function receiveLive(root: string, event: ReturnType<typeof JSON.parse>, origin: Origin, stopped: () => boolean) {
+        const id = event.tool_use_id, { agent, session } = origin;
+        if (typeof id !== "string" || typeof event.path !== "string" || typeof event.text !== "string" || !agent || !session) return;
+        if (event.phase === "cancelled") { dropLive(id); return; }
+        if (event.seq === 0) {
+            const target = await futureFile(event.path, folderMonitors.keys());
+            if (target?.root !== root) return;
+            const writer = { file: target.file, session, subagent: origin.subagent };
+            const normal = (text: string) => text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+            const current = lives.text(writer) ?? normal(await readFile(target.file, "utf8").catch(() => ""));
+            const edit = LiveEdit.create(current, typeof event.old === "string" ? normal(event.old) : undefined);
+            if (edit && !stopped()) lives.start(id, { ...writer, root, edit, followed: () => tracker.accept(origin),
+                show: () => showLive(lives.get(id), origin, stopped) });
+        }
+        const live = lives.get(id);
+        if (!live) return;
+        if (!live.edit.add(event.seq, event.text)) { dropLive(id); return; }
+        if (event.phase === "done") live.edit.end(event.replace_all === true);
+        live.show();
+        if (event.seq === 0) updateStatus();
+    }
+    /** Opens the preview if this edit is followed. The text is collected either way,
+     * so that following again in the middle of a file continues where the agent is. */
+    function showLive(live: Live | undefined, origin: Origin, stopped: () => boolean) {
+        if (!live || !live.followed() || live.playing || live.shown || live.dismissed || !playback.auto) return;
+        const uri = vscode.Uri.file(live.file);
+        const typing = () => Date.now() - lastTyped <= 1200;
+        if (typing()) { live.dismissed = true; return; }
+        if (vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.uri.toString() === uri.toString())) return;
+        const received = generation;
+        const followed = () => received === generation && !disposed && !stopped() && playback.auto;
+        const valid = () => !live.cancelled && followed() && !typing();
+        live.playing = true;
+        void queue.append(async () => {
+            try {
+                if (!valid()) return;
+                clearPreview();
+                const shown = await playback.live({ uri }, live.edit, providerName(origin.agent!), valid, tracker.cursorLabel(origin));
+                live.shown = shown && followed();
+                // A cancelled one is settled by `dropLive`.
+                if (!live.shown && !live.cancelled) await playback.closePreview({ uri });
+            } finally { live.playing = false; }
+            if (live.shown) return;
+            if (followed()) live.dismissed = true;
+            // The choice of whom to follow changed meanwhile, possibly back to this one.
+            else if (lives.all().includes(live)) live.show();
+        });
+    }
+    function showLives() {
+        const all = lives.all();
+        // Auto goes with the latest conversation. Its edits build on each other.
+        all.at(-1)?.followed();
+        all.forEach(live => live.show());
+    }
+    function hideLives() {
+        for (const live of lives.all()) {
+            if (!live.shown) continue;
+            live.shown = false;
+            void queue.append(async () => { if (!live.playing) await playback.closePreview({ uri: vscode.Uri.file(live.file) }); });
+        }
+    }
+
+    async function receiveHook(root: string, event: ReturnType<typeof JSON.parse>, origin: Origin,
+        receipt: Receipt, live?: Live) {
         if (event.version === 1 && event.kind === "preview" && typeof event.path === "string"
             && path.isAbsolute(event.path) && (event.reason === "read" || event.reason === "beforeEdit")) {
-            // While the playback catches up, previews of files the agent read long ago only slow it down.
-            if (Date.now() - receivedAt > STALE_PREVIEW_MS) return;
-            const span = event.lines;
-            if (span !== null && !(Array.isArray(span) && span.length === 2 && span.every(Number.isSafeInteger)
-                && span[0] >= 1 && span[1] >= span[0])) return;
-            const target = await workspaceDocument(event.path);
-            if (!target || target.doc.isDirty || !canReveal()) return;
-            const { doc } = target;
-            clearPreview();
-            const editor = event.reason === "beforeEdit" ? await playback.preview(doc)
-                : await vscode.window.showTextDocument(doc, { viewColumn: editorColumn(), preview: true, preserveFocus: true });
-            if (!canReveal()) {
-                if (event.reason === "beforeEdit") await playback.closePreview(doc);
-                return;
-            }
-            editor.setDecorations(mark, []);
-            recentClaude.delete(doc);
-            previewEditor = editor;
-            if (event.reason === "beforeEdit") previewDocument = doc;
-            const end = span ? Math.min(span[1], doc.lineCount) : 0;
-            if (span && span[0] <= end) {
-                const range = new vscode.Range(doc.lineAt(span[0] - 1).range.start, doc.lineAt(end - 1).range.end);
-                editor.setDecorations(event.reason === "read" ? readMark : intentMark, [range]);
-                editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
-            }
-            log.info("Preview", event.reason, vscode.workspace.asRelativePath(doc.uri), span && span[0] <= end ? `${span[0]}-${end}` : "");
+            void queue.append(() => showPreview(event, receipt));
             return;
         }
         if (!origin.agent || !origin.session) return;
@@ -252,7 +431,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         if (event.kind === "snapshotEdit"
             && typeof event.path === "string" && path.isAbsolute(event.path)
             && typeof event.before === "string" && typeof event.text === "string") {
-            await reveal(canReveal, receivedAt, root, [{
+            await reveal(receipt, root, [{
                 path: event.path, hunks: [], added: false,
                 expectedText: event.text.replace(/^\uFEFF/, ""), before: event.before.replace(/^\uFEFF/, "")
             }], source, origin, origin.agent + "/" + origin.session);
@@ -271,8 +450,8 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         let session = origin.agent + "/" + origin.session;
         if (origin.agent === "codex") session = event.agent_id || event.session_id;
         if (origin.agent === "claude-code") session = event.session_id;
-        await reveal(canReveal, receivedAt, cwd, changes, source, origin,
-            session + "/" + (event.turn_id || event.tool_use_id), event.tool_use_id);
+        const group = session + "/" + (event.turn_id || event.tool_use_id);
+        await reveal(receipt, cwd, changes, source, origin, group, event.tool_use_id, undefined, live);
     }
 
     type Choice = vscode.QuickPickItem & { target?: FollowTarget };
@@ -332,8 +511,9 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         return choices;
     }
 
-    async function reveal(canReveal: () => boolean, receivedAt: number, cwd: string, changes: FileChange[], source: Agent, origin: Origin, group: string, itemId?: string, title?: string) {
-        for (const [index, change] of changes.entries()) {
+    async function reveal({ canReveal, receivedAt, finished }: Receipt, cwd: string, changes: FileChange[],
+        source: Agent, origin: Origin, group: string, itemId?: string, title?: string, live?: Live) {
+        for (const change of changes) {
             if (!canReveal()) return;
             const candidate = path.resolve(cwd, change.path);
             const target = await workspaceDocument(candidate);
@@ -352,51 +532,74 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             if (change.expectedText !== undefined && change.expectedText !== disk) continue;
             if (change.before !== undefined && change.before.replace(/\r\n/g, "\n") === disk) continue;
             const version = doc.version;
-            const valid = () => canReveal() && folderMonitors.has(root) && !doc.isDirty && doc.version === version;
+            const valid = () => canReveal() && folderMonitors.has(root) && !doc.isClosed && !doc.isDirty && doc.version === version;
             const { ranges: lines, edits, complete } = resolveEdits(change, disk);
             if (change.structured && (!complete || !lines.length)) continue;
             if (source === "Codex Desktop" && !lines.length) continue;
             const report = isCodexSource(source) ? {
                 source, group, id: itemId, effect: codexEditKey(disk, edits, change.added, complete)
             } : undefined;
-            const previous = report && codexReplays.match(doc, report);
-            if (previous) {
-                if (source === "Codex Desktop") groups.record(group, title, source, previous);
-                log.info("Matched existing replay", path.relative(root, file), source);
+            const draft = report && drafts.get(file)?.draft;
+            const [thread, turn] = group.split("/");
+            let shown = false;
+            if (draft?.matches(thread, turn, itemId)) {
+                shown = draft.confirm(disk);
+                removeDraft(file, !shown);
+                log.info(shown ? "Codex draft confirmed" : "Codex draft fallback", path.relative(root, file));
+            }
+            // Capture Git metadata on the preparation queue while the previous
+            // file plays. Finishing a turn then only needs editor operations.
+            const capture = async () => ({ uri: doc.uri.toString(), line: lines[0]?.[0] ?? 0, snapshot: await gitSnapshot(file, disk) });
+            const known = queue.known(doc, report);
+            const prepared = known ? undefined : await capture();
+            if (!valid()) {
+                if (shown) void queue.append(() => playback.closePreview(doc));
                 continue;
             }
-            const signature = JSON.stringify(lines);
-            const lastClaude = recentClaude.get(doc);
-            if (source === "Claude Code" && lastClaude?.version === doc.version && lastClaude.ranges === signature
-                && Date.now() - lastClaude.at < 15000) continue;
-            const entry = { uri: doc.uri.toString(), line: lines[0]?.[0] ?? 0 };
-            const snapshot = await gitSnapshot(file, disk);
-            if (!valid()) continue;
-            groups.record(group, title, source, { ...entry, snapshot });
-            structureEdit(root, group, file, source);
-            clearPreview();
-            // Far behind the agent, show the result at once instead of animating it.
-            const startedAt = Date.now();
-            const animate = startedAt - receivedAt < STALE_EDIT_MS;
-            const replay = animate ? Replay.create(disk, edits, change.added, complete, change.before ?? playback.snapshot(doc)) : undefined;
-            const deadline = () => {
-                const behind = Math.max(0, pendingEdits - 1) + changes.length - index - 1;
-                return startedAt + Math.max(MIN_EDIT_MS, maxEditMs() / (1 + behind));
-            };
-            if (replay && !(await playback.play(doc, replay, source === "Codex Desktop" ? "Codex" : source, valid, tracker.cursorLabel(origin), deadline)) || !valid()) {
+            // Files ahead of this one speed up according to how much it has to type.
+            const steps = known || shown ? 0 : Replay.create(disk, edits, change.added, complete, change.before)?.remaining ?? 0;
+            void queue.edit(doc, report, steps, async previous => {
+                if (shown && (!valid() || previous)) await playback.closePreview(doc);
+                if (!valid()) return;
+                if (previous) {
+                    if (source === "Codex Desktop") groups.record(group, title, source, previous);
+                    log.info("Matched existing replay", path.relative(root, file), source);
+                    return;
+                }
+                const signature = JSON.stringify(lines);
+                const lastClaude = recentClaude.get(doc);
+                if (source === "Claude Code" && lastClaude?.version === doc.version && lastClaude.ranges === signature
+                    && Date.now() - lastClaude.at < 15000) return;
+                // A duplicate may be taking over from a cancelled reveal.
+                const entry = prepared ?? await capture();
+                if (!valid()) return;
+                groups.record(group, title, source, entry);
+                structureEdit(root, group, file, source);
+                clearPreview();
+                // The response changed this file again: the frame already shows it.
+                if (live?.shown && lives.continues(live)) { held.add(live.file); return entry; }
+                // Far behind the agent, show the result at once instead of animating it.
+                const create = () => Replay.create(disk, edits, change.added, complete, change.before ?? playback.snapshot(doc));
+                const agent = source === "Codex Desktop" ? "Codex" : source;
+                const show = shown || live?.shown || Date.now() - receivedAt >= STALE_EDIT_MS || await playback.play(doc, create, agent, valid,
+                    tracker.cursorLabel(origin), { waiting: queue.waiting, finished });
+                if (!show || !valid()) {
+                    await playback.closePreview(doc);
+                    return;
+                }
+                // Pinned, not a preview: the next file must not replace a file the agent wrote.
+                const editor = await vscode.window.showTextDocument(doc, { viewColumn: editorColumn(), preview: false, preserveFocus: true });
                 await playback.closePreview(doc);
-                continue;
-            }
-            // Pinned, not a preview: the next file must not replace a file the agent wrote.
-            const editor = await vscode.window.showTextDocument(doc, { viewColumn: editorColumn(), preview: false, preserveFocus: true });
-            await playback.closePreview(doc);
-            if (!valid()) continue;
-            const ranges = lines.map(([first, last]) => new vscode.Range(doc.lineAt(first).range.start, doc.lineAt(last).range.end));
-            editor.setDecorations(mark, ranges);
-            if (ranges.length) editor.revealRange(ranges[0], vscode.TextEditorRevealType.InCenterIfOutsideViewport);
-            if (report) codexReplays.record(doc, report, { ...entry, snapshot });
-            else if (source === "Claude Code") recentClaude.set(doc, { version: doc.version, ranges: signature, at: Date.now() });
-            log.info("Opened", path.relative(root, file), lines.map(([a, b]) => `${a + 1}-${b + 1}`).join(", "), source);
+                if (!valid()) return;
+                // Another conversation may have shortened the file since the earlier edits.
+                const all = [...(live?.earlier ?? []).filter(([, last]) => last < doc.lineCount), ...lines].sort(([a], [b]) => a - b);
+                const ranges = all.map(([first, last]) => new vscode.Range(doc.lineAt(first).range.start, doc.lineAt(last).range.end));
+                editor.setDecorations(mark, ranges);
+                if (ranges.length) editor.revealRange(ranges[0], vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+                if (source === "Claude Code") recentClaude.set(doc, { version: doc.version, ranges: signature, at: Date.now() });
+                log.info("Opened", path.relative(root, file), all.map(([a, b]) => `${a + 1}-${b + 1}`).join(", "), source);
+                return entry;
+            });
         }
     }
 
@@ -412,6 +615,8 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         const terminals = new Map<TerminalAgent, TerminalPool>();
         let stopped = false;
         const client = new CodexConnection();
+        const turns = new CodexTurns(client);
+        const claudeTurns = new ClaudeTurns();
         const origins = new CodexOrigins(client);
         // Fill labels for threads saved by older builds without changing their activity or end time.
         void (async () => {
@@ -439,7 +644,8 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             return accepted;
         }, (change, thread, group, itemId, title) => {
             const origin = origins.fromThread(thread);
-            enqueue(origin, () => stopped, true, (valid, receivedAt) => reveal(valid, receivedAt, root, [change], "Codex Desktop", origin, group, itemId, title));
+            enqueue(origin, () => stopped, turns.get(group),
+                receipt => reveal(receipt, root, [change], "Codex Desktop", origin, group, itemId, title));
         }, message => log.warn(message), () => tracker.sessions().filter(s => s.agent === "codex").flatMap(s =>
             s.threads.filter(t => t.subagent !== MAIN && (!t.ended || Date.now() - t.seen <= 30_000))
                 .flatMap(t => {
@@ -449,6 +655,8 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 })));
         let desktop: vscode.Disposable | undefined;
         function stopMonitor() {
+            for (const [file, entry] of drafts) if (entry.root === root) removeDraft(file);
+            dropLives(live => live.root === root);
             desktop?.dispose();
             desktop = undefined;
             structures.get(root)?.tracker.dispose();
@@ -511,22 +719,49 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 const details = { kind: text(event.agent_type) ?? origin.kind, title: text(event.agent_title) ?? origin.title, file: eventFile(event) };
                 if (event.kind === "lifecycle") {
                     if (!agent || !origin.session) return;
+                    if (agent === "codex" && ["sessionEnd", "turnEnd", "subagentStop"].includes(event.phase)) {
+                        for (const [file, { draft }] of drafts) {
+                            if (draft.thread === (origin.subagent ?? origin.session)) removeDraft(file);
+                        }
+                    }
+                    // Calls without an answer by now will not run. Subagents outlive a turn,
+                    // and a session that starts again may have been cut short before.
+                    dropLives(live => live.session === origin.session && (event.phase === "sessionEnd"
+                        || (event.phase === "subagentStop" ? live.subagent === origin.subagent
+                            : event.phase !== "subagentStart" && !live.subagent)));
+                    if (event.phase === "turnEnd") { tracker.endTurn(agent, origin.session); return; }
                     if (event.phase === "sessionEnd") { tracker.endSession(agent, origin.session); saveActivity(); }
                     else observe(origin, { ...details, title: details.title ?? text(event.session_title),
                         ended: event.phase === "subagentStop" });
                     updateStatus();
                     return;
                 }
+                if (event.kind === "codexDraft" && agent === "codex") {
+                    if (received === generation) await receiveDraft(root, event, origin, () => stopped, turns);
+                    return;
+                }
+                if (event.kind === "live") {
+                    if (event.seq === 0) observe(origin, { ...details, file: text(event.path) });
+                    await receiveLive(root, event, origin, () => stopped);
+                    return;
+                }
                 observe(origin, details);
+                if (agent === "codex" && event.action === "edit" && (event.error || event.output?.success === false)) {
+                    endDrafts(draft => draft.matches(origin.subagent ?? origin.session ?? "", event.turn_id, event.tool_use_id));
+                }
+                const live = event.action === "edit" ? lives.confirm(String(event.tool_use_id)) : undefined;
                 if (received === generation) {
                     if (agent === "codex" && origin.subagent) event.agent_id = origin.subagent;
                     const preview = event.tool === "Read" && event.phase === "finished" && !event.error
                         && event.output?.success !== false && typeof event.cwd === "string"
                         && typeof event.input?.file_path === "string" && !!details.file && await ownedBy(root, details.file);
                     const activity = preview ? { version: 1, kind: "preview", reason: "read", path: details.file, lines: null } : event;
-                    enqueue(origin, () => stopped, activity.kind !== "preview",
-                        (valid, receivedAt) => receiveHook(root, activity, origin, valid, receivedAt));
+                    const turn = agent === "codex" && event.turn_id ? turns.get((event.agent_id || event.session_id) + "/" + event.turn_id)
+                        : agent === "claude-code" && event.action === "edit" ? claudeTurns.edit(event.transcript_path) : undefined;
+                    enqueue(origin, () => stopped, turn, receipt => receiveHook(root, activity, origin, receipt, live));
                 }
+                // Whatever became of the confirmed edit, never leave its frame behind.
+                if (live) queue.prepare(async () => { void queue.append(() => settleLive(live.file)); });
             }).catch(error => log.warn(String(error)));
         });
         child.on("error", e => log.error(e.message));
@@ -565,10 +800,13 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
     }
     function cancelPlayback() {
         generation++;
+        for (const file of drafts.keys()) removeDraft(file);
+        held.clear();
+        hideLives();
         playback.cancel();
         const previous = previewDocument;
         clearPreview();
-        if (previous) queue = queue.then(() => playback.closePreview(previous)).catch(e => log.warn(String(e)));
+        if (previous) void queue.append(() => playback.closePreview(previous));
         vscode.window.visibleTextEditors.forEach(editor => editor.setDecorations(mark, []));
     }
     function applyFollow() {
@@ -577,6 +815,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             tracker.setTarget(target);
             if (target !== "off") lastOn = target;
             cancelPlayback();
+            showLives();
             if (target !== "off") vscode.workspace.workspaceFolders?.forEach(startFolder);
         }
         updateStatus();
@@ -603,6 +842,13 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         }),
         vscode.commands.registerCommand("owlr.toggleFollow", () => setFollow(tracker.target === "off" ? lastOn : "off")),
         vscode.workspace.onDidChangeConfiguration(event => {
+            if (event.affectsConfiguration("owlr.charactersPerSecond")) {
+                if (!playback.auto) {
+                    for (const file of drafts.keys()) removeDraft(file);
+                    hideLives();
+                } else showLives();
+                updateStatus();
+            }
             if (!event.affectsConfiguration("owlr.defaultFollow")) return;
             globalTarget = readDefault();
             applyFollow();
@@ -629,7 +875,11 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         if (enabled === watchEnabled) return;
         watchEnabled = enabled;
         watchGeneration++;
-        if (!enabled) cancelPlayback();
+        if (!enabled) {
+            cancelPlayback();
+            // Pieces that arrive from now on are ignored.
+            dropLives(() => true);
+        }
         for (const update of folderMonitors.values()) update();
         updateStatus();
     });

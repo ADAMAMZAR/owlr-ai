@@ -1,12 +1,12 @@
 import * as vscode from "vscode";
 import { randomBytes } from "node:crypto";
-import { unwatchFile, watchFile } from "node:fs";
+import { readFileSync, unwatchFile, watchFile } from "node:fs";
 import * as path from "node:path";
 import { CodexConnection } from "./codex-client";
 import { codexHome, enableHooks, inspectHooks } from "./codex-hooks";
 import { enableAgentHooks, hookNames, HookStatus, inspectAgentHooks, Provider, providers, settingsFiles } from "./agent-hooks";
 import { bundledCli, installedCli, resolveCli } from "./cli";
-import { CliStatus, discoverAgents, inspectCli } from "./cli-status";
+import { CliStatus, discoverAgents, extensionBuild, inspectCli } from "./cli-status";
 import { FollowTarget, names, sameTarget } from "./follow";
 import { watchSetting } from "./watch";
 import type { OwlStatus } from "./startup";
@@ -14,15 +14,20 @@ import type { OwlStatus } from "./startup";
 type Choice = vscode.QuickPickItem & { target?: FollowTarget };
 type State = {
     connected: number; folders: number; editor: boolean; current: FollowTarget; name: string;
-    starting: boolean; defaultTarget: FollowTarget; inherited: boolean;
+    starting: boolean; defaultTarget: FollowTarget; inherited: boolean; speed: string;
 };
 
 const showControls = "owlr.showControls";
+const controlsView = "owlr.controls";
+const webOptions: vscode.WebviewOptions = { enableScripts: true, localResourceRoots: [] };
 export const toggleControls = "owlr.toggleControls";
+// Agents the user has seen in the panel or already connected, shared by all windows.
+const seenKey = "owlr.seenAgents";
+const agentCommand = /\b(claude|codex|gemini|antigravity)\b/i;
 const cliActions = ["install", "setup", "check", "hooks"];
 const actions = new Map([
     ["setup", "owlr.setup"], ["install", "owlr.installCli"], ["map", "owlr.showMap"],
-    ["settings", "workbench.action.openSettings"]
+    ["speed", "owlr.setSpeed"], ["settings", "workbench.action.openSettings"]
 ]);
 
 // The same owl as media/owl.svg, inline so controls.js can move the pupils
@@ -42,12 +47,13 @@ export function targetKey(target: FollowTarget) {
 }
 
 // Custom agents register through their own hooks and have no known executable.
-function available(target: FollowTarget, agents?: ReadonlySet<string>) {
+type Agents = Pick<ReadonlyMap<string, unknown>, "has">;
+function available(target: FollowTarget, agents?: Agents) {
     return typeof target === "string" || !Object.hasOwn(names, target.agent) || !!agents?.has(target.agent)
         || (target.agent === "gemini" && !!agents?.has("antigravity"));
 }
 
-export function controlRows(choices: Choice[], current: FollowTarget, agents?: ReadonlySet<string>) {
+export function controlRows(choices: Choice[], current: FollowTarget, agents?: Agents) {
     return choices.flatMap(({ target, label, description }) => {
         if (!target) return [];
         const session = typeof target === "object" && !!target.session;
@@ -61,8 +67,31 @@ export function controlRows(choices: Choice[], current: FollowTarget, agents?: R
     });
 }
 
+// Keep threads with their parent when folding older sessions. An active or
+// explicitly followed thread must stay visible even in an older group.
+export function recentSessions(rows: ReturnType<typeof controlRows>) {
+    const groups: (typeof rows)[] = [];
+    for (const row of rows) {
+        if (!row.session) continue;
+        if (!row.child || !groups.length) groups.push([]);
+        groups[groups.length - 1].push(row);
+    }
+    return groups.flatMap((group, i) => {
+        const older = i >= 3 && !group.some(row => row.active || row.selected);
+        return group.map(row => ({ ...row, older }));
+    });
+}
+
 // The panel's preferred width in CSS pixels when it opens a new split.
 export const panelWidth = 360;
+
+// VS Code draws the tab before it starts the webview. Only the extension
+// and the CLI in use count here, never a separate, unused bundled copy.
+export function controlsTitle(extensionTest: boolean, cliTest: boolean) {
+    if (!extensionTest && !cliTest) return "Owlr AI";
+    const components = extensionTest ? (cliTest ? "Ext + CLI" : "Extension") : "CLI";
+    return `Owlr AI · TEST (${components})`;
+}
 
 // The webview reports its width in the new, evenly split group, so the two
 // groups together span about twice that. Editor layout sizes are proportions.
@@ -84,12 +113,17 @@ export class Controls {
     private sourceGroup?: vscode.TabGroup;
     private state?: State;
     private cli?: CliStatus;
+    private listenerCli?: Pick<CliStatus, "label" | "build">;
     private checkId = 0;
-    private agents?: ReadonlySet<string>;
+    private agents?: ReadonlyMap<string, "cli" | "desktop">;
+    // Detected agents that still need setup and that the user hasn't seen yet.
+    private readonly unseen = new Set<Provider>();
+    private scanned = false;
     private readonly codex = new CodexConnection();
     private readonly hooks = new Map<Provider, HookStatus>();
     private hookCheck = 0;
     private scanning?: Promise<void>;
+    private hooksRequested = false;
     private discoveryFailed = false;
     private terminal = true;
     private readonly version: string;
@@ -98,10 +132,26 @@ export class Controls {
 
     constructor(private context: vscode.ExtensionContext, private choices: () => Choice[],
         private select: (target: FollowTarget | undefined) => Promise<void>, private status: OwlStatus,
-        private setEditorWatch: (enabled: boolean) => Promise<void>) {
+        private setEditorWatch: (enabled: boolean) => Promise<void>, private offerLive?: () => Promise<boolean>) {
         this.version = context.extension.packageJSON.version;
         this.terminalWatch = watchSetting("terminal", enabled => { this.terminal = enabled; this.render(); });
         context.subscriptions.push(this.codex, this.terminalWatch, { dispose: () => this.view?.dispose() },
+            vscode.window.registerWebviewPanelSerializer(controlsView, {
+                deserializeWebviewPanel: async view => {
+                    // A hidden tab may be restored after the user opened a new panel.
+                    if (this.view) { view.dispose(); return; }
+                    view.webview.options = webOptions;
+                    this.attach(view, false);
+                }
+            }),
+            // Installing an app or running a setup command usually ends with a return
+            // to this window, so new agents are noticed even with the panel closed.
+            vscode.window.onDidChangeWindowState(state => {
+                if (state.focused) void (this.refreshPanel() ?? this.scanAgents());
+            }),
+            vscode.window.onDidEndTerminalShellExecution(event => {
+                if (this.view?.visible || agentCommand.test(event?.execution.commandLine.value ?? "")) void this.scanAgents();
+            }),
             vscode.commands.registerCommand(showControls, () => this.show()),
             vscode.commands.registerCommand(toggleControls, () => this.toggle()));
         void this.checkCli();
@@ -119,28 +169,81 @@ export class Controls {
         return (vscode.workspace.workspaceFolders ?? []).filter(f => f.uri.scheme === "file").map(f => f.uri.fsPath);
     }
 
+    private seen() {
+        return new Set(this.context.globalState.get<string[]>(seenKey));
+    }
+
+    private isNew(agent: Provider) {
+        return !!this.agents?.has(agent) && !this.unseen.has(agent) && !this.seen().has(agent);
+    }
+
+    private markSeen(agents: Provider[]) {
+        const seen = this.seen(), added = agents.filter(agent => !seen.has(agent));
+        for (const agent of agents) this.unseen.delete(agent);
+        if (added.length) void this.context.globalState.update(seenKey, [...seen, ...added]);
+        this.notify();
+    }
+
+    // Another window may have shown an agent to the user in the meantime.
+    private newAgents() {
+        const seen = this.seen();
+        return providers.filter(agent => this.unseen.has(agent) && !seen.has(agent)).map(id => ({ id,
+            name: this.agents?.get(id) === "desktop" ? hookNames[id].replace(/ Desktop$/, "") + " Desktop" : hookNames[id] }));
+    }
+
+    private notify() {
+        const names = this.newAgents().map(agent => agent.name);
+        this.status.notify(names.length
+            ? `New agent${names.length > 1 ? "s" : ""} detected: ${names.join(", ")}. Open Owlr AI to set up hooks.` : undefined);
+    }
+
+    // With the panel closed, only check agents that could be worth announcing.
     private async checkHooks() {
-        if (!this.view?.visible) return;
+        const visible = !!this.view?.visible;
+        const agents = providers.filter(agent => visible ? this.agents?.has(agent) : this.isNew(agent));
+        if (!agents.length) return;
         const id = ++this.hookCheck;
-        await Promise.all(providers.filter(agent => this.agents?.has(agent)).map(async agent => {
+        await Promise.all(agents.map(async agent => {
             const hooks = agent === "codex" ? await inspectHooks(this.codex, this.roots()) : await inspectAgentHooks(agent);
             if (id !== this.hookCheck) return;
             this.hooks.set(agent, hooks);
+            // An agent that already reports to Owlr is not news, for example after an update.
+            if (!hooks.action && !hooks.detail) this.markSeen([agent]);
+            else if (this.isNew(agent)) {
+                this.unseen.add(agent);
+                this.notify();
+            }
             this.send();
         }));
     }
 
     private scanAgents(refreshHooks = false) {
-        if (!this.view?.visible) return;
-        this.scanning ??= discoverAgents(this.context.extensionPath).then(agents => {
-            const changed = providers.some(agent => !!this.agents?.has(agent) !== !!agents?.has(agent));
-            this.agents = agents;
-            for (const agent of providers) if (!agents?.has(agent)) this.hooks.delete(agent);
-            this.discoveryFailed = !agents;
-            this.send();
-            if (changed || refreshHooks) return this.checkHooks();
-        }).finally(() => { this.scanning = undefined; });
-        return this.scanning;
+        // A refresh can join a periodic scan that hasn't returned yet.
+        this.hooksRequested ||= refreshHooks;
+        return this.scanning ??= this.discover();
+    }
+
+    private async discover() {
+        let agents;
+        try { agents = await discoverAgents(this.context.extensionPath); }
+        finally { this.scanning = undefined; }
+        const changed = providers.some(agent => !!this.agents?.has(agent) !== !!agents?.has(agent));
+        this.agents = agents;
+        const check = this.hooksRequested || changed || providers.some(agent => this.isNew(agent));
+        this.hooksRequested = false;
+        for (const agent of providers) {
+            if (agents?.has(agent)) continue;
+            this.hooks.delete(agent);
+            if (agents) this.unseen.delete(agent);
+        }
+        this.discoveryFailed = !agents;
+        this.notify();
+        this.send();
+        // Live writing only shows in Auto, for someone who follows an agent.
+        if (agents?.has("claude-code") && this.state?.speed === "Auto" && this.state.current !== "off") {
+            void this.offerLive?.().then(enabled => enabled ? this.refreshPanel() : undefined);
+        }
+        if (check) await this.checkHooks();
     }
 
     private refreshPanel() {
@@ -214,7 +317,19 @@ export class Controls {
     private render() {
         const s = this.state;
         if (!s) return;
-        if (!s.starting && this.cli) this.status.ready(s.name);
+        // Replacing an executable on disk doesn't replace an open listener.
+        // Remember its build even when the controls tab is closed.
+        if (!s.connected) this.listenerCli = undefined;
+        else if (!this.listenerCli && this.cli?.build) {
+            this.listenerCli = { label: this.cli.label, build: this.cli.build };
+        }
+        if (!s.starting && this.cli) {
+            this.status.ready(s.name);
+            if (!this.scanned) {
+                this.scanned = true;
+                void this.scanAgents();
+            }
+        }
         this.send();
     }
 
@@ -226,17 +341,30 @@ export class Controls {
         return this.cli;
     }
 
+    private title() {
+        return controlsTitle(extensionBuild.channel === "Test", (this.listenerCli ?? this.cli)?.build?.channel === "Test");
+    }
+
     private send() {
         const s = this.state;
-        if (!this.view?.visible || !s) return;
+        if (!this.view || !s) return;
+        const title = this.title();
+        if (this.view.title !== title) this.view.title = title;
+        if (!this.view.visible) return;
+        const live = this.listenerCli;
+        const changed = live && (live.label !== this.cli?.label || live.build?.id !== this.cli?.build?.id
+            || live.build?.channel !== this.cli?.build?.channel || live.build?.name !== this.cli?.build?.name);
+        const rows = controlRows(this.choices(), s.current, this.agents);
         void this.view.webview.postMessage({
-            version: this.version, cli: this.cliStatus(), connection: connection(s), connected: !!s.connected,
-            editor: s.editor, terminal: this.terminal, discoveryFailed: this.discoveryFailed,
+            version: this.version, extensionBuild, cli: this.cliStatus(), connection: connection(s), connected: !!s.connected,
+            listener: changed ? live : undefined,
+            editor: s.editor, terminal: this.terminal, speed: s.speed, discoveryFailed: this.discoveryFailed,
             checkingAgents: !this.agents && !this.discoveryFailed,
             hooks: Object.fromEntries(providers.filter(id => this.agents?.has(id))
                 .map(id => [id, this.hooks.get(id) ?? { label: "Checking…" }])),
+            newAgents: this.newAgents(),
             defaultKey: targetKey(s.defaultTarget), inherited: s.inherited, pending: [...this.pending],
-            rows: controlRows(this.choices(), s.current, this.agents)
+            rows: [...rows.filter(row => !row.session), ...recentSessions(rows)]
         });
     }
 
@@ -265,41 +393,41 @@ export class Controls {
             this.send();
             return;
         }
-        const media = vscode.Uri.joinPath(this.context.extensionUri, "media");
-        const groups = () => vscode.window.tabGroups?.all.length ?? 0;
-        const before = groups();
+        const singleGroup = vscode.window.tabGroups?.all.length === 1;
         this.sourceGroup = vscode.window.tabGroups?.activeTabGroup;
-        const view = vscode.window.createWebviewPanel("owlr.controls", "Owlr AI",
-            { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
-            { enableScripts: true, localResourceRoots: [media] });
+        const view = vscode.window.createWebviewPanel(controlsView, this.title(),
+            { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }, webOptions);
+        this.attach(view, singleGroup);
+    }
+
+    private attach(view: vscode.WebviewPanel, narrow: boolean) {
         this.view = view;
-        // Opening beside a single editor splits the window in half. Narrow
-        // only that split, once, and leave any layout the user arranged alone.
-        // The group count reaches the extension later, so check it on "ready".
-        let narrow = before === 1;
-        view.iconPath = vscode.Uri.joinPath(media, "owl.svg");
+        view.title = this.title();
+        view.iconPath = vscode.Uri.joinPath(this.context.extensionUri, "media", "owl.svg");
         const web = view.webview;
-        const asset = (file: string) => web.asWebviewUri(vscode.Uri.joinPath(media, file));
-        const nonce = randomBytes(16).toString("hex");
         const receive = web.onDidReceiveMessage(message => {
             if (message?.action === "ready") {
+                // Only resize a new split. A restored panel already has a layout.
                 if (narrow) {
                     narrow = false;
-                    if (groups() === 2 && view.viewColumn === vscode.ViewColumn.Two) void narrowPanel(message.width);
+                    if (vscode.window.tabGroups.all.length === 2 && view.viewColumn === vscode.ViewColumn.Two) void narrowPanel(message.width);
                 }
                 this.send();
                 return this.refreshPanel();
             }
-            if (message?.action === "discover") return this.scanAgents();
+            if (message?.action === "discover") return view.visible ? this.scanAgents() : undefined;
+            if (message?.action === "seen") {
+                if (!Array.isArray(message.agents)) return;
+                this.markSeen([...this.unseen].filter(agent => message.agents.includes(agent)));
+                return this.send();
+            }
             return this.handleAction(message?.action, message?.key, message?.enabled);
         });
         const visibility = view.onDidChangeViewState(() => {
-            if (view.visible) void this.refreshPanel();
+            if (!view.visible) return;
+            this.send();
+            void this.refreshPanel();
         });
-        const focus = vscode.window.onDidChangeWindowState(state => {
-            if (state.focused) void this.refreshPanel();
-        });
-        const terminal = vscode.window.onDidEndTerminalShellExecution(() => { void this.scanAgents(); });
         // A global install may also be replaced atomically by another window or Cargo.
         const installed = installedCli();
         const refreshHooks = () => { if (!this.pending.has("hooks")) void this.checkHooks(); };
@@ -316,49 +444,90 @@ export class Controls {
             unwatchFile(installed, changed);
             receive.dispose();
             visibility.dispose();
-            focus.dispose();
-            terminal.dispose();
             if (this.view === view) {
                 this.view = undefined;
                 this.sourceGroup = undefined;
             }
         });
+        // Send the two small bundled assets with the document so first paint
+        // doesn't wait on separate webview resource requests. Live data stays
+        // on the message channel and never becomes executable markup.
+        const nonce = randomBytes(16).toString("hex");
+        const css = readFileSync(path.join(__dirname, "../media/controls.css"), "utf8");
+        const script = readFileSync(path.join(__dirname, "../media/controls.js"), "utf8");
         web.html = `<!doctype html><html lang="en"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${web.cspSource}; style-src ${web.cspSource}; script-src 'nonce-${nonce}'">
-<link rel="stylesheet" href="${asset("controls.css")}"></head><body>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'">
+<style nonce="${nonce}">${css}</style></head><body>
 <main>
-<header>${owlMarkup}
-<h1>Owlr AI</h1><span id="version"></span></header>
-<div id="connection" role="status"></div>
-<dl><dt>CLI</dt><dd id="cli">Checking…</dd></dl>
+<header>${owlMarkup}<div><h1>Owlr AI</h1>
+<button id="test-builds" data-page="settings" title="View versions and updates" hidden></button></div>
+<div id="connection" role="status">Connecting…</div></header>
+<nav role="tablist" aria-label="Owlr AI">
+<button role="tab" id="live-tab" aria-controls="live" aria-selected="true">Live</button>
+<button role="tab" id="agents-tab" aria-controls="agents" aria-selected="false" tabindex="-1">Agents</button>
+<button role="tab" id="settings-tab" aria-controls="settings" aria-selected="false" tabindex="-1">Settings</button>
+</nav>
+<div id="live" role="tabpanel" aria-labelledby="live-tab">
+<section aria-label="Live coding">
+<div class="setting"><label for="follow">Follow</label><select id="follow" disabled></select></div>
+<div class="setting"><span id="speed-label">Typing speed</span>
+<button id="speed" data-action="speed" aria-labelledby="speed-label speed-value" disabled><span id="speed-value"></span></button></div>
+<button id="paused" data-page="settings" hidden>Live edits are off. Open Settings</button>
+<button id="agent-help" data-page="agents" hidden></button>
+<button id="restart" data-page="settings" hidden>CLI changed. Review versions before reloading</button>
+</section>
+<section aria-labelledby="sessions-title">
+<div class="section-title"><h2 id="sessions-title">Sessions</h2><span id="active"></span></div>
+<div id="sessions"></div>
+<p id="empty-sessions" hidden>No recent sessions. Start an agent in this workspace to see it here.</p>
+<button id="more" aria-controls="sessions" aria-expanded="false" hidden>Show all sessions</button>
+</section>
+<button class="link" data-action="map"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15m6-12v15"/></svg>Project map</button>
+</div>
+<div id="agents" role="tabpanel" aria-labelledby="agents-tab" hidden>
+<section aria-labelledby="connections-title">
+<h2 id="connections-title">Agent connections</h2>
+<p id="discovery" role="status">Looking for agents…</p>
+${providers.map(id => `<div class="agent" data-hooks="${id}" hidden>
+<div class="setting"><span>${hookNames[id]}</span><span class="new" hidden>New</span><span class="hook-status" role="status"></span></div>
+<p class="hook-detail" hidden></p>
+<code class="hook-command" hidden></code>
+<div class="cli-actions" hidden><button data-action="hooks" data-agent-name="${hookNames[id]}"></button></div>
+</div>`).join("")}
+<p id="other-agents" hidden></p>
+<div class="cli-actions"><button data-action="setup">Set up agents</button></div>
+<button class="link" id="cli-help" data-page="settings" hidden>Manage CLI in Settings</button>
+</section>
+<section id="missing" aria-labelledby="missing-title" hidden>
+<h2 id="missing-title">Not detected</h2><p></p>
+</section>
+</div>
+<div id="settings" role="tabpanel" aria-labelledby="settings-tab" hidden>
+<section aria-labelledby="preferences-title">
+<h2 id="preferences-title">Preferences</h2>
+<p>These settings apply across projects. Choose a different agent in Live for this project.</p>
+<div class="setting"><label for="default">Default agent</label><select id="default" disabled></select></div>
+<div class="setting"><span id="editor-label">Show live edits</span><button role="switch" aria-checked="false" aria-labelledby="editor-label" id="editor" data-action="editor" disabled></button></div>
+<div class="setting"><span id="terminal-label">Show terminal commands</span><button role="switch" aria-checked="false" aria-labelledby="terminal-label" id="terminal" data-action="terminal" disabled></button></div>
+<button class="link" data-action="settings">Open VS Code settings<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg></button>
+</section>
+<section aria-labelledby="versions-title" id="versions">
+<h2 id="versions-title" tabindex="-1">Versions &amp; updates</h2>
+<p id="reload" hidden>CLI changed. Reload the window to use the new version.</p>
+<dl id="builds">
+<div id="extension"><dt>Extension</dt><dd><span></span><strong hidden></strong><small></small></dd></div>
+<div id="listener" hidden><dt>Live listener</dt><dd><span></span><strong hidden></strong><small></small></dd></div>
+<div id="cli"><dt>CLI in use</dt><dd><span>Checking…</span><strong hidden></strong><small></small></dd></div>
+<div id="bundled" hidden><dt>Bundled CLI</dt><dd><span></span><strong hidden></strong><small></small></dd></div>
+</dl>
 <div id="cli-detail" role="status"></div>
 <div class="cli-actions">
 <button data-action="install" hidden>Install CLI Globally</button>
 <button data-action="check">${bundledCli(this.context.extensionPath) ? "Check for Updates" : "Check CLI"}</button>
 </div>
-<section><h2>All projects</h2>
-<div class="setting"><label for="default">Default follow</label><select id="default" disabled></select></div>
-<div class="setting"><span id="editor-label">Editor watch</span><button role="switch" aria-checked="false" aria-labelledby="editor-label" id="editor" data-action="editor" disabled></button></div>
-<div class="setting"><span id="terminal-label">Terminal watch</span><button role="switch" aria-checked="false" aria-labelledby="terminal-label" id="terminal" data-action="terminal" disabled></button></div>
-${providers.map(id => `<div data-hooks="${id}" hidden>
-<div class="setting">${hookNames[id]} hooks<span class="hook-status" role="status"></span></div>
-<p class="hook-detail" hidden></p>
-<code class="hook-command" hidden></code>
-<div class="cli-actions" hidden><button data-action="hooks" data-agent-name="${hookNames[id]}"></button></div>
-</div>`).join("")}
 </section>
-<section><h2>This project <span id="scope"></span></h2>
-<p id="discovery" hidden>Agent detection unavailable. Check that the CLI supports <code>owlr agents --json</code>.</p>
-<button id="inherit" data-action="inherit" hidden>Use default</button>
-<p id="paused" hidden>Editor watch is off. Your follow choice is saved.</p>
-<div id="modes"></div></section>
-<section><h2>Sessions <span id="active"></span></h2><div id="sessions"></div></section>
-<nav aria-label="Owlr tools">
-<button data-action="setup"><svg viewBox="0 0 24 24"><path d="M12 14H5a3 3 0 0 0-3 3v3M16 17h6m-3-3v6"/><circle cx="9" cy="7" r="4"/></svg>Set Up Agents</button>
-<button data-action="map"><svg viewBox="0 0 24 24"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15m6-12v15"/></svg>Project Map</button>
-<button data-action="settings"><svg viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>Settings</button>
-</nav></main>
-<script nonce="${nonce}" src="${asset("controls.js")}"></script></body></html>`;
+</div></main>
+<script nonce="${nonce}">${script}</script></body></html>`;
     }
 }

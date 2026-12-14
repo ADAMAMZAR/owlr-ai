@@ -232,10 +232,10 @@ fn gemini_hooks_replay_successful_edits_in_the_workspace_panel() {
         let reply: Value = serde_json::from_slice(&response.stdout).unwrap();
         assert_eq!(
             reply,
-            if phase == "PreToolUse" {
-                json!({"decision":"allow"})
-            } else {
-                json!({})
+            match phase {
+                "PreToolUse" => json!({"decision":"allow"}),
+                "Stop" => json!({"decision":"stop"}),
+                _ => json!({}),
             }
         );
     };
@@ -267,6 +267,7 @@ fn gemini_hooks_replay_successful_edits_in_the_workspace_panel() {
     hook("PostToolUse", "read_file", "other", "", "different-model");
     assert!(next(2).is_null());
     hook("PostToolUse", "edit_file", "change", "", gemini);
+    hook("Stop", "", "", "", gemini);
     let edited = next(2);
     assert_eq!(edited["before"], "first\n");
     assert_eq!(edited["text"], "new\nfirst\n");

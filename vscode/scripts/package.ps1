@@ -24,7 +24,9 @@ if ($Draft) { $vsce += '--allow-missing-repository' }
 New-Item -ItemType Directory -Force $dist | Out-Null
 Remove-Item $bin -Recurse -Force -ErrorAction SilentlyContinue
 Push-Location $extension
+$originalBuild = $env:OWLR_BUILD
 try {
+    if (-not $originalBuild) { $env:OWLR_BUILD = 'test' }
     # The installer script builds the release CLI and wraps it; its last output line is the installer path.
     $installer = & (Join-Path $root 'installer/build-windows.ps1') | Select-Object -Last 1
     New-Item -ItemType Directory $bin | Out-Null
@@ -38,6 +40,7 @@ try {
     if ($LASTEXITCODE) { throw 'universal package failed.' }
 }
 finally {
+    $env:OWLR_BUILD = $originalBuild
     Remove-Item $bin -Recurse -Force -ErrorAction SilentlyContinue
     Pop-Location
 }

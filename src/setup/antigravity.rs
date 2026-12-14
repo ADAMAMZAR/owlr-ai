@@ -128,6 +128,24 @@ pub(super) fn fill_hooks(config: &mut Value, active_only: bool) -> io::Result<us
         }
         added += 1;
     }
+    // Stop lists its handlers directly, without a tool matcher.
+    let stops = config
+        .as_object()
+        .into_iter()
+        .flat_map(|providers| providers.values())
+        .filter(|p| !active_only || p["enabled"] != false)
+        .filter_map(|p| p["Stop"].as_array())
+        .flatten()
+        .any(is_handler);
+    if !stops {
+        object(config, OWNER)?
+            .entry("Stop")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| io::Error::other("expected an array for Stop"))?
+            .push(hooks::hook_handler("antigravity")?);
+        added += 1;
+    }
     Ok(added)
 }
 

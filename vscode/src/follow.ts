@@ -38,6 +38,8 @@ export type Activity = {
     file?: string;
     seen: number;
     ended?: boolean;
+    /** The agent gave its answer. Cleared when the next turn starts. */
+    turnEnded?: boolean;
 };
 export type Details = { kind?: string; title?: string; file?: string; ended?: boolean };
 
@@ -48,6 +50,9 @@ export const STICKY_MS = 10_000;
 const MAX_ENTRIES = 64;
 const SAVED_ENTRIES = 32;
 const SAVED_MS = 24 * 60 * 60_000;
+
+/** Nothing this activity edited is still being written. */
+export const isFinished = (activity?: Activity) => !!activity?.ended || !!activity?.turnEnded;
 
 const keyOf = (agent: Provider, session: string, subagent = MAIN) => agent + "/" + session + "/" + subagent;
 
@@ -101,7 +106,10 @@ export class Tracker {
         const { agent, session } = origin;
         if (!agent || !session || origin.sessionOnly) return false;
         const key = keyOf(agent, session, origin.subagent);
-        const entry = this.entries.get(key) ?? { agent, session, subagent: origin.subagent ?? MAIN, seen: now };
+        // Queued edits hold this activity as their end signal. A new turn or a
+        // reopened session must not revive replays that already received one.
+        const previous = this.entries.get(key);
+        const entry = previous && isFinished(previous) ? { ...previous, turnEnded: undefined } : previous ?? { agent, session, subagent: origin.subagent ?? MAIN, seen: now };
         this.entries.delete(key);
         entry.seen = now;
         entry.ended = details.ended;
@@ -112,6 +120,13 @@ export class Tracker {
         if (this.entries.size > MAX_ENTRIES) this.entries.delete(this.entries.keys().next().value!);
         if (details.ended && this.lock?.key === key) this.lock = undefined;
         return true;
+    }
+
+    /** The main thread finished its response. The session stays open, and
+     * subagents still running in the background keep their replays. */
+    endTurn(agent: Provider, session: string) {
+        const entry = this.entry(agent, session);
+        if (entry) entry.turnEnded = true;
     }
 
     /** A session ended: none of its threads is active any longer. */

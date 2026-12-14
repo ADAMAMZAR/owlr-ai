@@ -3,6 +3,7 @@ mod codex_trust;
 mod config;
 mod discovery;
 mod hooks;
+mod live;
 pub mod panel;
 mod skill;
 pub mod wizard;
@@ -11,13 +12,19 @@ use crate::ui;
 use std::{env, fs, io, process::ExitCode};
 
 /// Read-only discovery for the editor. Do not inspect hooks or start agent clients.
-pub fn detected_agents() -> Vec<&'static str> {
-    discovery::AGENTS
-        .into_iter()
-        .chain([discovery::GEMINI])
-        .filter(|agent| agent.discover().is_some())
-        .map(|agent| agent.id)
-        .collect()
+/// `desktop` lists the detected agents whose executable comes from a desktop app.
+pub fn detected_agents() -> serde_json::Value {
+    let (mut agents, mut desktop) = (Vec::new(), Vec::new());
+    for agent in discovery::AGENTS.into_iter().chain([discovery::GEMINI]) {
+        let Some(path) = agent.discover() else {
+            continue;
+        };
+        agents.push(agent.id);
+        if discovery::in_desktop_app(&path) {
+            desktop.push(agent.id);
+        }
+    }
+    serde_json::json!({ "agents": agents, "desktop": desktop })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -163,6 +170,25 @@ fn agent_report(agent: &str, mode: Mode) -> io::Result<()> {
         }
     };
     if mode == Mode::Inspect || hook_error.is_none() {
+        if agent == "claude-code" {
+            use live::State;
+            let (label, ready) = if mode == Mode::Inspect {
+                match live::inspect(&skills)? {
+                    State::Missing => ("Not installed", false),
+                    State::Outdated => ("Update available", false),
+                    State::Current => ("Installed", true),
+                    State::Custom => ("Locally modified", true),
+                }
+            } else {
+                match live::install(&skills)? {
+                    State::Missing => ("Installed", true),
+                    State::Outdated => ("Updated", true),
+                    State::Current => ("Already installed", true),
+                    State::Custom => ("Locally modified copy preserved", true),
+                }
+            };
+            ui::row("Live plugin", label, ready);
+        }
         let (label, ready) = if mode == Mode::Inspect {
             skill::inspect(&skills)?
         } else {

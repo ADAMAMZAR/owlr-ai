@@ -72,7 +72,7 @@ export class CodexOrigins {
         if (event.kind === "lifecycle") return { agent: "codex", session };
         if (turn && this.turns.has(turn)) return this.turns.get(turn)!;
 
-        const preview = event.kind === "preview";
+        const preview = event.kind === "preview" || event.kind === "codexDraft";
         const threadId = preview ? event.thread_id || session : undefined;
         const cached = threadId && this.threads.get(threadId);
         if (cached) return cached;

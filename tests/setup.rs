@@ -87,19 +87,31 @@ fn panel_claude_counts_missing_events_and_requires_fresh_consent_for_global_chan
     let setup = apply(root, agent, &disabled);
     assert_eq!(setup["action"], "setup");
     let ready = apply(root, agent, &setup);
-    assert_eq!(ready["active"], 5);
+    assert_eq!(ready["active"], 7);
     assert!(ready["action"].is_null());
-    assert!(!root.join("claude/skills").exists());
+    assert!(!root.join("claude/skills/owlr-ai").exists());
+    let plugin = root.join("claude/skills/owlr-live");
+    assert!(plugin.join("hooks/register.ts").is_file());
     let mut config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(config["theme"], "dark");
     assert_eq!(config["hooks"]["SessionStart"][0], custom);
     assert_eq!(config["disableAllHooks"], false);
-    config["hooks"]["SessionEnd"] = json!([]);
+    // Installations from before turn-end support only lack Stop.
+    config["hooks"].as_object_mut().unwrap().remove("Stop");
     fs::write(&file, config.to_string()).unwrap();
     let partial = hook_status(root, agent);
-    assert_eq!(partial["active"], 4);
-    assert_eq!(apply(root, agent, &partial)["active"], 5);
+    assert_eq!(
+        (&partial["active"], &partial["total"]),
+        (&json!(6), &json!(7))
+    );
+    assert_eq!(partial["action"], "setup");
+    assert_eq!(apply(root, agent, &partial)["active"], 7);
     assert!(!enable(root, agent, &partial).status.success());
+    fs::remove_dir_all(&plugin).unwrap();
+    let missing = hook_status(root, agent);
+    assert_eq!(missing["action"], "setup");
+    assert!(!plugin.exists(), "inspection must not install anything");
+    assert_eq!(apply(root, agent, &missing)["active"], 7);
 }
 
 #[test]
@@ -110,8 +122,9 @@ fn panel_gemini_restores_only_owned_hooks_and_keeps_user_preferences() {
     let empty = hook_status(root, "gemini");
     assert!(!file.exists());
     let ready = apply(root, "gemini", &empty);
-    assert_eq!(ready["active"], 2);
+    assert_eq!(ready["active"], 3);
     let mut settings: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(settings["hooks"]["AfterAgent"][0].get("matcher"), None);
     let before = settings["hooks"]["BeforeTool"][0]["hooks"][0].clone();
     assert_eq!(before["timeout"], 3000);
     assert!(
@@ -125,10 +138,11 @@ fn panel_gemini_restores_only_owned_hooks_and_keeps_user_preferences() {
     fs::write(&file, settings.to_string()).unwrap();
     let off = hook_status(root, "gemini");
     assert_eq!(off["action"], "global");
+    assert_eq!(off["total"], 3);
     let partial = apply(root, "gemini", &off);
-    assert_eq!(partial["active"], 1);
+    assert_eq!(partial["active"], 2);
     assert_eq!(partial["action"], "enable");
-    assert_eq!(apply(root, "gemini", &partial)["active"], 2);
+    assert_eq!(apply(root, "gemini", &partial)["active"], 3);
     let result: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(result["hooks"], settings["hooks"]);
     assert_eq!(
@@ -153,8 +167,19 @@ fn panel_antigravity_only_enables_dedicated_owlr_hooks_and_never_touches_mcp() {
     let file = root.join(".gemini/config/hooks.json");
     let initial = hook_status(root, agent);
     assert!(!file.exists());
-    assert_eq!(apply(root, agent, &initial)["active"], 2);
+    assert_eq!(apply(root, agent, &initial)["active"], 3);
     let mut config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    // Stop takes handlers without a matcher group. Earlier versions lack it.
+    let stop = config["owlr-ai"].as_object_mut().unwrap().remove("Stop");
+    assert_eq!(stop.as_ref().unwrap()[0]["type"], "command");
+    fs::write(&file, config.to_string()).unwrap();
+    let partial = hook_status(root, agent);
+    assert_eq!(
+        (&partial["active"], &partial["total"], &partial["action"]),
+        (&json!(2), &json!(3), &json!("setup"))
+    );
+    assert_eq!(apply(root, agent, &partial)["active"], 3);
+    config["owlr-ai"]["Stop"] = stop.unwrap();
     config["owlr-ai"]["enabled"] = json!(false);
     config["other"] = json!({"enabled":false});
     fs::write(&file, config.to_string()).unwrap();
@@ -167,19 +192,23 @@ fn panel_antigravity_only_enables_dedicated_owlr_hooks_and_never_touches_mcp() {
             .lines()
             .any(|line| line.contains("File hooks") && line.contains("Disabled in user settings"))
     );
-    assert_eq!(apply(root, agent, &off)["active"], 2);
+    assert_eq!(apply(root, agent, &off)["active"], 3);
     let updated: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(updated["other"], config["other"]);
     assert!(!file.with_file_name("mcp_config.json").exists());
-    config["owlr-ai"]["PostToolUse"][0]["hooks"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"type":"command","command":"external"}));
-    fs::write(&file, config.to_string()).unwrap();
-    let shared = hook_status(root, agent);
-    assert_eq!(shared["action"], "review");
-    assert!(!enable(root, agent, &shared).status.success());
-    assert_eq!(fs::read_to_string(file).unwrap(), config.to_string());
+    for handlers in ["/owlr-ai/PostToolUse/0/hooks", "/owlr-ai/Stop"] {
+        let mut config = config.clone();
+        config
+            .pointer_mut(handlers)
+            .and_then(Value::as_array_mut)
+            .unwrap()
+            .push(json!({"type":"command","command":"external"}));
+        fs::write(&file, config.to_string()).unwrap();
+        let shared = hook_status(root, agent);
+        assert_eq!(shared["action"], "review");
+        assert!(!enable(root, agent, &shared).status.success());
+        assert_eq!(fs::read_to_string(&file).unwrap(), config.to_string());
+    }
 }
 
 #[test]
@@ -232,11 +261,52 @@ fn agent_discovery_reports_executables_without_installing_hooks() {
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(
         report,
-        json!({"agents": ["claude-code", "codex", "antigravity", "gemini"]})
+        json!({"agents": ["claude-code", "codex", "antigravity", "gemini"], "desktop": []})
     );
     assert!(!root.join("claude").exists());
     assert!(!root.join("codex").exists());
     assert!(!root.join(".gemini").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn claude_code_is_found_inside_claude_desktop() {
+    for layout in ["2.1.345/e2e7c90ab5e3", "2.1.345"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let scan = || -> Value {
+            let output = Command::new(env!("CARGO_BIN_EXE_owlr"))
+                .args(["agents", "--json"])
+                .env("HOME", root)
+                .env("PATH", "")
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            serde_json::from_slice(&output.stdout).unwrap()
+        };
+        let has = |report: &Value, key: &str| {
+            let ids = report[key].as_array().unwrap();
+            ids.contains(&json!("claude-code"))
+        };
+        if has(&scan(), "agents") {
+            eprintln!("skipped: this Mac has a claude command in a system directory");
+            return;
+        }
+
+        // An app folder without the executable is not an installation.
+        let app = root
+            .join("Library/Application Support/Claude/claude-code")
+            .join(layout)
+            .join("claude.app/Contents/MacOS");
+        fs::create_dir_all(&app).unwrap();
+        assert!(!has(&scan(), "agents"), "{layout}");
+
+        fs::copy(env!("CARGO_BIN_EXE_owlr"), app.join("claude")).unwrap();
+        let report = scan();
+        assert!(has(&report, "agents"), "{layout}");
+        assert!(has(&report, "desktop"), "{layout}");
+        assert!(!root.join(".claude").exists());
+    }
 }
 
 #[test]
@@ -263,7 +333,10 @@ fn init_merges_both_user_configs_and_is_repeatable() {
     ] {
         let config: Value = serde_json::from_slice(bytes).unwrap();
         let hooks = &config["hooks"];
-        assert_eq!(hooks.as_object().unwrap().len(), 5);
+        // Codex turns are read from its app server, without a sixth hook to approve.
+        let claude = agent == "claude-code";
+        assert_eq!(hooks.as_object().unwrap().len(), if claude { 6 } else { 5 });
+        assert_eq!(hooks.get("Stop").is_some(), claude);
         for (event, groups) in hooks.as_object().unwrap() {
             let group = groups.as_array().unwrap().last().unwrap();
             let command = group["hooks"][0]["command"].as_str().unwrap();
@@ -281,6 +354,43 @@ fn init_merges_both_user_configs_and_is_repeatable() {
     assert!(owlr(root, &["init", "--all"]).status.success());
     assert_eq!(fs::read(claude).unwrap(), configs[0]);
     assert_eq!(fs::read(codex).unwrap(), configs[1]);
+}
+
+#[test]
+fn claude_setup_installs_the_live_plugin_and_updates_only_its_own_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let plugin = root.join("claude/skills/owlr-live");
+    let cli = plugin.join("hooks/cli.ts");
+    let setup = || {
+        let output = owlr(root, &["setup", "--agent", "claude-code"]);
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    setup();
+    for file in [".claude-plugin/plugin.json", "hooks/hooks.json"] {
+        let text = fs::read_to_string(plugin.join(file)).unwrap();
+        assert!(serde_json::from_str::<Value>(&text).is_ok());
+    }
+    // The plugin starts the CLI directly, without looking it up on PATH.
+    let installed = fs::read_to_string(&cli).unwrap();
+    let path = installed
+        .strip_prefix("export const cli = ")
+        .and_then(|text| serde_json::from_str::<String>(text.trim()).ok())
+        .unwrap();
+    assert!(Path::new(&path).is_absolute() && Path::new(&path).is_file());
+    assert_eq!(fs::read_dir(root.join("claude/skills")).unwrap().count(), 3);
+
+    // A copy with the user's changes is left alone.
+    let register = plugin.join("hooks/register.ts");
+    let current = fs::read_to_string(&register).unwrap();
+    fs::write(&register, "// my changes").unwrap();
+    assert!(setup().contains("Locally modified copy preserved"));
+    assert_eq!(fs::read_to_string(&register).unwrap(), "// my changes");
+    assert_eq!(hook_status(root, "claude-code")["active"], 7);
+    fs::remove_dir_all(&plugin).unwrap();
+    setup();
+    assert_eq!(fs::read_to_string(&register).unwrap(), current);
 }
 
 #[test]
@@ -418,7 +528,7 @@ fn init_upgrades_only_recognized_releases_and_status_is_read_only() {
         String::from_utf8_lossy(&repeated.stdout)
             .matches("Already installed")
             .count(),
-        2
+        3
     );
     let after = owlr(root, &["status"]);
     assert!(after.status.success());

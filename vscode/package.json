@@ -17,7 +17,7 @@
     "virtualWorkspaces": { "supported": false }
   },
   "main": "./out/startup.js",
-  "activationEvents": ["*"],
+  "activationEvents": ["*", "onWebviewPanel:owlr.controls"],
   "contributes": {
     "colors": [
       { "id": "owlr.codexTerminal", "description": "Codex terminal tab icon", "defaults": { "dark": "#559DFF", "light": "#1559A6", "highContrast": "#8DBFFF", "highContrastLight": "#114780" } },
@@ -103,12 +103,12 @@
           "description": "Follow mode for projects without a local choice. Set auto, off or agent:<provider> (for example agent:codex), or choose a default in Owlr AI: Show Controls."
         },
         "owlr.charactersPerSecond": {
-          "type": "integer", "minimum": 1, "maximum": 500, "default": 30, "scope": "window",
-          "description": "Characters typed or deleted per second during playback."
+          "type": ["integer", "string"], "pattern": "^auto$", "minimum": 1, "maximum": 500, "default": "auto", "scope": "window",
+          "description": "Use auto to adjust typing speed to the text still to show, queued edits included, or set a manual speed in characters per second (1–500)."
         },
         "owlr.maxSecondsPerEdit": {
-          "type": "integer", "minimum": 1, "maximum": 120, "default": 6, "scope": "window",
-          "description": "Longest time one edit is animated. Longer edits type faster, and edits queued behind it shorten it further, so the editor keeps pace with the agent. Edits received more than 10 seconds earlier are shown as a result without animation."
+          "type": ["integer", "null"], "minimum": 1, "maximum": 120, "default": null, "scope": "window",
+          "description": "Maximum playback time per edit in seconds, excluding pauses. Leave unset for 16 seconds in Auto or 6 in Manual. Queued edits speed up playback. Edits waiting 10 seconds or longer open at the result."
         },
         "owlr.agentTerminals": {
       "type": "integer",
@@ -126,8 +126,9 @@
     }
   },
   "scripts": {
-    "build": "tsc -p .",
+    "build": "tsc -p . && node scripts/build-info.cjs",
     "test": "npm run build && node --test test/*.test.cjs",
+    "test:host": "npm run build && node test/host/run.cjs",
     "vscode:prepublish": "npm run build"
   },
   "devDependencies": {

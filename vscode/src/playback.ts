@@ -1,9 +1,22 @@
 import * as vscode from "vscode";
 import { Replay } from "./replay";
+import { closingTime, PlaybackClock, TypingSpeed, Waiting } from "./playback-clock";
 import type { Provider } from "./follow";
+import type { LiveEdit } from "./live";
 
 const scheme = "owlr-playback";
 export type PlaybackAgent = "Codex" | "Claude Code" | "Gemini" | Provider;
+type PlaybackTiming = { waiting: Waiting; finished: () => boolean };
+
+function timingSettings(): { speed: TypingSpeed; maxSeconds: number | null } {
+    const config = vscode.workspace.getConfiguration("owlr");
+    const speed = config.get("charactersPerSecond");
+    const limit = config.get("maxSecondsPerEdit");
+    return {
+        speed: typeof speed === "number" && Number.isInteger(speed) ? Math.max(1, Math.min(500, speed)) : "auto",
+        maxSeconds: typeof limit === "number" && Number.isInteger(limit) ? Math.max(1, Math.min(120, limit)) : null
+    };
+}
 
 // VS Code has no overlay API for editors. It copies `textDecoration` into the
 // ::before/::after rule unescaped, so the declarations after "none" take the
@@ -36,13 +49,24 @@ function agentCursor(name: string, color: string, below: boolean) {
 
 const agentColors: Record<PlaybackAgent, string> = { Codex: "#1f6feb", "Claude Code": "#c15f3c", Gemini: "#5377cc" };
 
+/** What the playback editor shows: the text, the agent's cursor and the lines it selects. */
+export interface View {
+    readonly text: string;
+    readonly cursor: number;
+    readonly selection?: { start: number; end: number };
+}
+/** The file being written. It may not exist on disk yet. */
+type Target = { readonly uri: vscode.Uri; readonly languageId?: string };
+
+/** A live edit without news for this long is no longer being written. */
+const STALLED_MS = 30_000;
+
 interface Session {
     editor: vscode.TextEditor;
-    replay: Replay;
+    replay: View;
     cursor: { above: vscode.TextEditorDecorationType; below: vscode.TextEditorDecorationType };
     paused: boolean;
-    /** Time left, and total, to show a selection of whole lines before it is deleted. */
-    hold?: { left: number; total: number };
+    clock: Pick<PlaybackClock, "hold">;
     finish: (showResult: boolean) => void;
 }
 
@@ -58,6 +82,9 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
     private readonly pauseButton = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 11);
     private readonly skipButton = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 10);
     private session?: Session;
+    /** When the files of a finished turn must all be on screen. */
+    private closeAt?: number;
+    private timing = timingSettings();
     private readonly subscriptions: vscode.Disposable[];
 
     constructor(private readonly log: vscode.LogOutputChannel, private readonly editorColumn: () => vscode.ViewColumn | undefined) {
@@ -80,7 +107,9 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
                 this.session?.finish(true);
             }),
             vscode.workspace.onDidChangeConfiguration(e => {
-                if (e.affectsConfiguration("owlr.charactersPerSecond")) this.controls();
+                if (!e.affectsConfiguration("owlr.charactersPerSecond") && !e.affectsConfiguration("owlr.maxSecondsPerEdit")) return;
+                this.timing = timingSettings();
+                this.controls();
             }),
             vscode.workspace.onDidChangeTextDocument(e => {
                 if (this.session?.editor.document === e.document) this.paintCursor();
@@ -96,51 +125,68 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
         ];
     }
 
-    private uri(doc: vscode.TextDocument) { return doc.uri.with({ scheme }); }
+    private uri(doc: Target) { return doc.uri.with({ scheme }); }
     provideTextDocumentContent(uri: vscode.Uri) { return this.frames.get(uri.toString()) ?? ""; }
-    snapshot(doc: vscode.TextDocument) { return this.frames.get(this.uri(doc).toString()); }
+    snapshot(doc: Target) { return this.frames.get(this.uri(doc).toString()); }
 
+    /** Changes what an open preview shows. */
+    replace(doc: Target, text: string) { this.setFrame(this.uri(doc), text); }
     private setFrame(uri: vscode.Uri, text: string) {
         this.frames.set(uri.toString(), text);
         this.changes.fire(uri);
     }
-    private async open(doc: vscode.TextDocument, text: string) {
+    private async open(doc: Target, text: string) {
         const uri = this.uri(doc);
         this.setFrame(uri, text);
         let virtual = await vscode.workspace.openTextDocument(uri);
-        if (virtual.languageId !== doc.languageId) virtual = await vscode.languages.setTextDocumentLanguage(virtual, doc.languageId);
+        if (doc.languageId && virtual.languageId !== doc.languageId) virtual = await vscode.languages.setTextDocumentLanguage(virtual, doc.languageId);
         // Changing language can close and reopen the same virtual URI.
         this.setFrame(uri, text);
         return vscode.window.showTextDocument(virtual, { viewColumn: this.editorColumn(), preview: true, preserveFocus: true });
     }
     preview(doc: vscode.TextDocument) { return this.open(doc, doc.getText().replace(/\r\n/g, "\n")); }
 
-    private get speed() {
-        return Math.max(1, Math.min(500, vscode.workspace.getConfiguration("owlr").get<number>("charactersPerSecond", 30)));
+    get auto() { return this.timing.speed === "auto"; }
+    get speedLabel() {
+        const { speed } = this.timing;
+        return speed === "auto" ? "Auto" : `${speed} chars/s`;
     }
+
     private async chooseSpeed() {
-        const value = await vscode.window.showInputBox({
-            title: "Typing speed", prompt: "Characters per second (1–500)", value: String(this.speed),
-            validateInput: s => /^\d+$/.test(s) && +s >= 1 && +s <= 500 ? undefined : "Enter a whole number from 1 to 500"
-        });
-        if (value !== undefined) {
-            const config = vscode.workspace.getConfiguration("owlr");
-            const target = config.inspect("charactersPerSecond")?.workspaceValue !== undefined
-                ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
-            await config.update("charactersPerSecond", Number(value), target);
+        const { speed } = this.timing;
+        const choice = await vscode.window.showQuickPick([
+            { label: "Auto", auto: true, description: speed === "auto" ? "Current" : "",
+                detail: "Keep pace with the agent: faster with more text to show, natural typing as it catches up." },
+            { label: "Manual…", auto: false, description: speed === "auto" ? "" : `Current · ${this.speedLabel}`,
+                detail: "Choose a typing speed in characters per second." }
+        ], { title: "Typing speed" });
+        if (!choice) return;
+        let value: TypingSpeed = "auto";
+        if (!choice.auto) {
+            const input = await vscode.window.showInputBox({
+                title: "Typing speed", prompt: "Characters per second (1–500)", value: String(speed === "auto" ? 30 : speed),
+                validateInput: s => /^\d+$/.test(s) && +s >= 1 && +s <= 500 ? undefined : "Enter a whole number from 1 to 500"
+            });
+            if (input === undefined) return;
+            value = Number(input);
         }
+        if (value === speed) return;
+        const config = vscode.workspace.getConfiguration("owlr");
+        const target = config.inspect("charactersPerSecond")?.workspaceValue !== undefined
+            ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+        await config.update("charactersPerSecond", value, target);
     }
     private controls() {
         if (!this.session) {
             this.speedButton.hide(); this.skipButton.hide(); this.pauseButton.hide(); return;
         }
-        this.speedButton.text = `$(dashboard) ${this.speed} chars/s`;
+        this.speedButton.text = `$(dashboard) ${this.speedLabel}`;
         this.pauseButton.text = this.session.paused ? "$(play) Resume" : "$(debug-pause) Pause";
         this.speedButton.show(); this.pauseButton.show(); this.skipButton.show();
     }
     private paintCursor() {
         if (!this.session) return;
-        const { editor, replay, cursor, hold } = this.session;
+        const { editor, replay, cursor, clock: { hold } } = this.session;
         const text = replay.text;
         // The model uses LF offsets even in a Windows editor using CRLF.
         const at = (offset: number) => {
@@ -175,51 +221,85 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
         editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
     }
 
-    /**
-     * Plays the replay, speeding up beyond the configured speed when needed to
-     * end by `deadline()` (a timestamp, read on every frame so that it can move
-     * closer while the agent keeps working). Past the deadline it jumps to the result.
-     */
-    async play(doc: vscode.TextDocument, replay: Replay, agent: PlaybackAgent, valid: () => boolean,
-        label: string = agent, deadline: () => number = () => Infinity) {
+    /** Time left to show what a finished turn still has to type, shared by its
+     * queued files, or Infinity while the agent is working. */
+    private closing(waiting: Waiting, finished: () => boolean, agent: PlaybackAgent) {
+        if (this.timing.speed !== "auto" || !finished()) {
+            this.closeAt = undefined;
+            return Infinity;
+        }
+        const now = performance.now();
+        if (this.closeAt === undefined) {
+            this.closeAt = now + (agent === "Codex" ? 0 : closingTime(1 + waiting.files));
+            this.log.info("Agent turn finished", agent);
+        }
+        // Codex reports completion after the answer. Leave the remaining
+        // time for VS Code to swap the previews for the saved files.
+        return agent === "Codex" ? 0 : this.closeAt - now;
+    }
+
+    async play(doc: vscode.TextDocument, create: () => Replay | undefined, agent: PlaybackAgent, valid: () => boolean,
+        label: string = agent, { waiting, finished }: PlaybackTiming) {
+        const late = () => this.closing(waiting, finished, agent) <= 0;
+        // The last file of a turn leaves a full closing time to the next one.
+        const end = (showResult: boolean) => { if (!waiting.files) this.closeAt = undefined; return showResult; };
+        // Out of time: skip even the reconstruction of the remaining files.
+        if (late()) return end(true);
+        const replay = create();
+        if (!replay) return end(true);
         const editor = await this.open(doc, replay.text);
+        if (!valid()) return end(false);
+        if (late()) return end(true);
+        this.log.info("Playback started", agent, vscode.workspace.asRelativePath(doc.uri), this.speedLabel);
+        const clock = new PlaybackClock(replay);
+        const shown = await this.run(editor, replay, clock, agent, label, valid, (elapsed, session) => {
+            const closing = this.closing(waiting, finished, agent);
+            if (session.paused) {
+                if (closing < Infinity) session.finish(true);
+                return;
+            }
+            const frame = clock.tick(elapsed, this.timing.speed, this.timing.maxSeconds, waiting, closing);
+            if (frame === "expired") { this.log.info("Playback caught up with the agent"); session.finish(true); return; }
+            if (frame === "cursor") this.paintCursor();
+            if (frame === "text") this.setFrame(editor.document.uri, replay.text);
+            if (replay.done) session.finish(true);
+        });
+        return end(shown);
+    }
+
+    /** Types an edit while the agent generates it. The frame stays open for the
+     * hook that confirms the edit. Resolves to false when it must be closed. */
+    async live(doc: Target, edit: Pick<LiveEdit, "text" | "cursor" | "tick" | "complete">,
+        agent: PlaybackAgent, valid: () => boolean, label: string = agent) {
+        const editor = await this.open(doc, edit.text);
         if (!valid()) return false;
-        this.log.info("Playback started", agent, vscode.workspace.asRelativePath(doc.uri), this.speed, "chars/s");
+        this.log.info("Live started", agent, vscode.workspace.asRelativePath(doc.uri));
+        let quiet = 0;
+        const shown = await this.run(editor, edit, {}, agent, label, valid, (elapsed, session) => {
+            if (session.paused && !edit.complete) return;
+            const changed = edit.tick(elapsed);
+            quiet = changed ? 0 : quiet + elapsed;
+            if (changed) this.setFrame(editor.document.uri, edit.text);
+            if (edit.complete) session.finish(true);
+            else if (quiet > STALLED_MS) session.finish(false);
+        });
+        if (shown) this.log.info("Live finished", agent, vscode.workspace.asRelativePath(doc.uri));
+        return shown;
+    }
+
+    private run(editor: vscode.TextEditor, replay: View, clock: Session["clock"], agent: PlaybackAgent, label: string,
+        valid: () => boolean, frame: (elapsed: number, session: Session) => void) {
         return new Promise<boolean>(resolve => {
             const color = Object.hasOwn(agentColors, agent) ? agentColors[agent] : "#598a70";
             const cursor = { above: agentCursor(label, color, false), below: agentCursor(label, color, true) };
-            let last = Date.now(), credit = 0;
+            let last = performance.now();
             const timer = setInterval(() => {
                 if (!valid()) { this.cancel(); return; }
-                const session = this.session;
-                const now = Date.now(), elapsed = Math.min(now - last, 150);
+                const now = performance.now(), elapsed = now - last;
                 last = now;
-                if (!session || session.paused) return;
-                const left = deadline() - now;
-                if (left <= 0) { this.log.info("Playback caught up with the agent"); session.finish(true); return; }
-                // Selection holds count as time the remaining text must fit around.
-                const speed = Math.max(this.speed, replay.remaining * 1000 / left);
-                if (session.hold) {
-                    session.hold.left -= elapsed;
-                    if (session.hold.left > 0) { this.paintCursor(); return; }
-                    // The selection has been shown: delete it now, without a burst of typing after.
-                    session.hold = undefined;
-                    credit = 1;
-                } else credit += elapsed * speed / 1000;
-                const count = Math.floor(credit);
-                if (!count) return;
-                credit -= count;
-                const previous = replay.text;
-                replay.step(count);
-                if (replay.selection) {
-                    const total = Math.min(1000, Math.max(300, 15000 / this.speed), left / 4);
-                    session.hold = { left: total, total };
-                }
-                if (previous === replay.text) this.paintCursor();
-                else this.setFrame(editor.document.uri, replay.text);
-                if (replay.done) session.finish(true);
+                if (this.session) frame(elapsed, this.session);
             }, 40);
-            this.session = { editor, replay, cursor, paused: false, finish: showResult => {
+            this.session = { editor, replay, cursor, clock, paused: false, finish: showResult => {
                 clearInterval(timer);
                 this.session = undefined;
                 cursor.above.dispose();
@@ -233,7 +313,7 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
         });
     }
 
-    async closePreview(doc: vscode.TextDocument) {
+    async closePreview(doc: Target) {
         const key = this.uri(doc).toString();
         const tabs = vscode.window.tabGroups.all.flatMap(group => group.tabs.filter(tab =>
             tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === key));

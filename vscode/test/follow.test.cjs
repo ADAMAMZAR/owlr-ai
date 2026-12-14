@@ -1,6 +1,46 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { defaultFollow, projectFollow, matches, Tracker, MAIN, STICKY_MS, ACTIVE_MS } = require("../out/follow");
+const { defaultFollow, isFinished, projectFollow, matches, Tracker, MAIN, STICKY_MS, ACTIVE_MS } = require("../out/follow");
+
+test("ending a session or child signals only its own replays, even after activity resumes", () => {
+    const tracker = new Tracker("auto");
+    const main = { agent: "claude-code", session: "one" };
+    const child = { ...main, subagent: "child" };
+    tracker.observe(main);
+    tracker.observe(child);
+    tracker.observe({ ...main, session: "two" });
+    const first = tracker.entry(main.agent, main.session);
+    const worker = tracker.entry(child.agent, child.session, child.subagent);
+    tracker.observe(child, { ended: true });
+    assert.ok(worker.ended);
+    assert.ok(!first.ended);
+    tracker.endSession(main.agent, main.session);
+    tracker.observe(main);
+    assert.ok(first.ended);
+    assert.ok(!tracker.entry(main.agent, main.session).ended);
+    assert.ok(!tracker.entry(main.agent, "two").ended);
+});
+
+test("the end of a turn stops the main thread's replays without closing the session", () => {
+    const tracker = new Tracker("auto");
+    const main = { agent: "claude-code", session: "one" };
+    const child = { ...main, subagent: "background" };
+    tracker.endTurn(main.agent, main.session);
+    assert.equal(tracker.entry(main.agent, main.session), undefined, "an unknown session is not listed");
+    tracker.observe(main, {}, 0);
+    tracker.observe(child, {}, 0);
+    assert.ok(tracker.accept(main, 0));
+    const first = tracker.entry(main.agent, main.session);
+    tracker.endTurn(main.agent, main.session);
+    assert.ok(isFinished(first));
+    assert.ok(!first.ended && tracker.isActive(first, 1));
+    assert.ok(!tracker.accept(child, 1), "the session keeps Auto's lock between turns");
+    assert.ok(!isFinished(tracker.entry(child.agent, child.session, child.subagent)));
+    tracker.observe(main, {}, 2);
+    assert.ok(isFinished(first));
+    assert.ok(!isFinished(tracker.entry(main.agent, main.session)));
+    assert.ok(!isFinished(undefined));
+});
 
 test("the playback cursor identifies the writer by name and provider", () => {
     const tracker = new Tracker("auto");

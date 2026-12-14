@@ -1,8 +1,10 @@
 mod antigravity;
 mod claude;
+mod codex_live;
 mod compact;
 mod hook;
 mod listener;
+mod live;
 mod map;
 mod preview;
 mod setup;
@@ -31,8 +33,7 @@ fn main() -> ExitCode {
         ["init"] => return setup::wizard::run(false),
         ["init", "--all"] => return setup::wizard::run(true),
         ["agents", "--json"] => {
-            let agents = setup::detected_agents();
-            println!("{}", serde_json::json!({ "agents": agents }));
+            println!("{}", setup::detected_agents());
             return ExitCode::SUCCESS;
         }
         ["hooks", "--agent", agent, "--json"] => return setup::panel::run(agent, None),
@@ -63,8 +64,27 @@ fn main() -> ExitCode {
         ["setup", "--agent", agent] => {
             return setup::report(&[agent], setup::Mode::Install);
         }
+        ["--version", "--json"] => {
+            // Capture the build label at compile time. The editor's environment
+            // can be different from the one that built this particular CLI.
+            let build = option_env!("OWLR_BUILD").unwrap_or(if cfg!(debug_assertions) {
+                "test"
+            } else {
+                "source"
+            });
+            let version = env!("CARGO_PKG_VERSION");
+            let info = serde_json::json!({ "version": version, "build": build });
+            println!("{info}");
+            return ExitCode::SUCCESS;
+        }
         ["--version" | "-V"] => {
             println!("owlr {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        ["live"] | ["live", "--events"] => {
+            if watch::Watch::VsCode.enabled().unwrap_or(false) {
+                codex_live::run(args.len() == 2);
+            }
             return ExitCode::SUCCESS;
         }
         [command @ ("read" | "preview"), file, rest @ ..] => {
@@ -149,6 +169,12 @@ fn main() -> ExitCode {
         }
         ["hook", "--agent", "antigravity"] => {
             antigravity::gemini::hook();
+            return ExitCode::SUCCESS;
+        }
+        ["hook", "--agent", agent @ "claude-code", "--live"] => {
+            if watch::Watch::VsCode.enabled().unwrap_or(false) {
+                live::run(agent);
+            }
             return ExitCode::SUCCESS;
         }
         ["hook"] => (None, false),

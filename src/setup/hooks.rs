@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use std::{io, path::Path};
 
+/// Registered for every agent. Each adds its own end-of-turn signal.
 pub(super) const EVENTS: [&str; 5] = [
     "SessionStart",
     "SessionEnd",
@@ -8,6 +9,14 @@ pub(super) const EVENTS: [&str; 5] = [
     "SubagentStop",
     "PostToolUse",
 ];
+
+/// Claude Code reports the end of a response through `Stop`. The extension
+/// asks the Codex app server instead, which needs no extra hook approval.
+pub(super) fn events(agent: &str) -> impl Iterator<Item = &'static str> {
+    EVENTS
+        .into_iter()
+        .chain((agent == "claude-code").then_some("Stop"))
+}
 
 pub(super) fn install(path: &Path, agent: &str, edit_matcher: &str) -> io::Result<bool> {
     super::config::update(path, |config| {
@@ -51,7 +60,7 @@ pub(super) fn merge(
     let handler = hook_handler(agent)?;
     let legacy = format!("owlr hook --agent {agent} --editor");
     let mut added = 0;
-    for event in EVENTS {
+    for event in events(agent) {
         let matcher = (event == "PostToolUse").then_some(edit_matcher);
         let groups = hooks
             .entry(event)
@@ -99,6 +108,15 @@ pub(super) fn installed_codex_handler() -> Option<Value> {
         return None;
     }
     handler_for("codex", &exe).ok()
+}
+
+/// The running CLI, as another program can start it without a shell.
+pub(super) fn executable() -> io::Result<String> {
+    let exe = std::env::current_exe()?;
+    let exe = exe
+        .to_str()
+        .ok_or_else(|| io::Error::other("non-UTF-8 executable path"))?;
+    Ok(exe.strip_prefix(r"\\?\").unwrap_or(exe).to_owned())
 }
 
 fn handler_for(agent: &str, exe: &Path) -> io::Result<Value> {

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run npm ci in vscode/ first. Linux targets also require Zig on PATH.
 set -euo pipefail
+export OWLR_BUILD="${OWLR_BUILD:-test}"
 repo=${1:?Usage: package-unix.sh owner/name platform}
 platform=${2:?Specify a VS Code target platform}
 case "$platform" in

@@ -13,6 +13,7 @@ const LEGACY: &str = "owlr-workspace";
 const PACKAGED: &[&str] = &[
     "070f462260b377a98c51310ec01f9cc1170d13a8d139ba84c814aa5f946767a9", // v0.1.18
     "9b615c6c35f5ae7b5c909f18fe2c9940f870d07f33fc39cb00d0e8cd3390f439", // v0.1.19
+    "5ae2568abf94ec4c496a1f1c25cca5316637f2a472a6fabbfb8bfc64885a0188", // Codex live drafts
 ];
 
 enum Skill {

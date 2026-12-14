@@ -62,6 +62,13 @@ pub(crate) fn session_dir(transcript: &Path) -> PathBuf {
     }
 }
 
+/// The transcript of one subagent of the session.
+pub(crate) fn subagent_transcript(transcript: &Path, id: &str) -> PathBuf {
+    session_dir(transcript)
+        .join("subagents")
+        .join(format!("agent-{id}.jsonl"))
+}
+
 /// Type and task description Claude Code records when it starts a subagent.
 pub(crate) fn describe(session_dir: &Path, id: &str) -> Subagent {
     let meta = valid_id(id)

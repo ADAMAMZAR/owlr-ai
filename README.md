@@ -18,6 +18,8 @@ every prompt becomes one group of changes you can review later.
 - **Live replay.** Each edit is replayed in VS Code with a caret tagged with
   the agent's name: orange for Claude Code, blue for Codex. Pause it, speed it
   up or skip to the result.
+- **Live writing.** With Claude Code, the text appears while the model is still
+  generating it, before the file is saved.
 - **One prompt, one group.** **Last AI Changes** shows prompts that changed
   files in the open project folders. Each group links to the commit that
   contains its changes.
@@ -73,7 +75,7 @@ You need Claude Code, Codex, Gemini CLI or Antigravity Desktop with Gemini.
 </p>
 
 Select your agents in the setup prompt. For standalone Gemini CLI, use
-**Owlr AI → All projects → Gemini CLI hooks → Set up hooks** in VS Code.
+**Owlr AI → Agents → Gemini CLI → Set up hooks** in VS Code.
 For Codex, review the hooks in
 `/hooks` or **Settings > Hooks**. Open your project folder in VS Code,
 click **Owlr AI (Off)** in the status bar and choose **Auto**. Start a new agent
@@ -101,6 +103,18 @@ code --install-extension ./owlr.vsix
 cd ..
 owlr init
 ```
+
+Local VSIX packages and debug CLI builds carry a **Test** badge. To name a
+test, set `OWLR_BUILD` before compiling either component, for example
+`$env:OWLR_BUILD = "Auto timing"` in PowerShell or `export OWLR_BUILD="Auto timing"`
+in a POSIX shell. A standalone Cargo release build defaults to **Source**.
+The publish workflow sets `OWLR_BUILD=release` for version tags. Run
+`owlr --version --json` to check a CLI's embedded build label.
+
+For an older, verified test CLI without a build label, set `OWLR_TEST_CLI` to
+its executable path when packaging a local test extension. Only the exact
+file's SHA-256 digest is stored in the VSIX. A different unmarked binary
+remains **Unmarked**.
 
 ## What's in the repository
 
@@ -449,18 +463,35 @@ the map lab (`../owlr-map-lab`, or `OWLR_MAP_LAB`) and is skipped without it.
 | `group-git.ts` | Records a per-file snapshot (repo, path, HEAD, sha256) and later looks for the commit whose contents match the whole group — that is where the `(a1b2c3d4)` badge on a group comes from. |
 | `desktop.ts` | Codex **Desktop** has no hooks process, so changes are discovered by watching the filesystem and querying the Codex app server for the completed turn, which also supplies the prompt used as the group title. |
 | `codex-client.ts` | Minimal JSON-lines client for `codex app-server --stdio`. |
+| `playback-clock.ts` | Decides how much to type on each frame, from the text still to show in this edit and the queue, and how long the finish of a completed turn may take. Pure, unit-tested. |
+| `codex-turns.ts`, `claude-turns.ts` | Tell whether the turn that made an edit has ended, from the Codex app server or the rows appended to the Claude Code transcript. Checked only while **Auto** plays. |
+| `live.ts` | Shows an edit while Claude Code generates it: which old lines the incoming text replaces, how the pieces become steady typing and how several edits of one response build on each other. Pure, unit-tested. |
 | `selection.ts` | Validates and serialises the active editor selection. |
 
 ### Reveal pipeline
 
 In a trusted local folder, click **Owlr AI** in the status bar or run **Owlr AI:
-Show Controls** to open the controls beside your code. Check the connection,
-CLI version and both watch settings, switch modes or follow a recent session.
-The panel also links to setup, the project map and settings.
+Show Controls** to open the controls beside your code.
 **Owlr AI: Choose Agent to Follow** still opens the searchable list.
 
+- **Live** lets you choose who to **Follow** in this project, set **Typing speed**
+  and open the project map. Select a session to follow it directly. The list
+  keeps the three most recent sessions, active sessions and your selection
+  visible. **Show all sessions** reveals the rest.
+- **Agents** lists each detected app and its hook status. Choose **Set up
+  agents** to start setup. Apps Owlr could not find are listed separately.
+- **Settings** contains your preferences, a shortcut to Owlr's VS Code settings
+  and **Versions & updates**.
+
+Select the **TEST** badge or open **Settings → Versions & updates** to check
+**Extension** and **CLI in use** for build badges and
+short identifiers. **Bundled CLI** appears when the package includes a
+different copy. Installing a VSIX leaves an existing global CLI in place.
+If you replace that CLI while connected, check **Live listener** and reload
+the window to start the new copy.
+
 If you dismissed the first installation prompt, select **Install CLI Globally**
-in the panel. **Check for Updates** compares your global CLI with the copy
+in **Settings**. **Check for Updates** compares your global CLI with the copy
 in the installed extension, entirely offline. When that copy is newer,
 select **Update CLI** and confirm the replacement. The universal VSIX has
 no bundled CLI and offers **Check CLI** to verify a separate installation.
@@ -469,23 +500,25 @@ The panel disables built-in agents the CLI cannot find. It checks again
 when you return to the editor, when a terminal command finishes and every
 three seconds while visible. Installing an agent enables its option without
 reloading VS Code. **Gemini** follows both Gemini CLI and Antigravity
-Desktop. Each has its own hook settings under **All projects**.
+Desktop. Each has its own entry under **Agents**.
 
-When Codex is detected, **All projects → Codex hooks** shows how many of
+When Codex is detected, **Agents → Codex** shows how many of
 Owlr’s five hooks are enabled and trusted. Choose **Enable all** to turn
 previously approved hooks back on. If a hook needs approval, review the
 command and events before choosing **Trust & enable all**. **Set up Codex**
 installs missing hooks and the Owlr skill.
 
-If hook support is off for your entire Codex account, **Enable Codex hooks**
+If hook support is off for your entire Codex account, **Enable hooks for this account**
 turns it on separately. This can also allow other trusted hooks to run.
 
-For **Claude Code**, **Gemini CLI** and **Gemini (Antigravity)**, the panel
+For **Claude Code**, **Gemini CLI** and **Antigravity Desktop**, the panel
 counts the events covered by Owlr in your user settings. Claude Code uses
-five events. Each Gemini app uses two for file reads and edits. Review the
+six events and the plugin for live writing, Gemini CLI and Antigravity Desktop
+three events each. One of them reports the end of a response. If you set up
+hooks with an earlier version, update the CLI and add what is missing. Review the
 command, then select **Set up hooks** to add missing hooks or **Enable all**
-to restore disabled Owlr hooks. These buttons leave skills and MCP servers
-unchanged. For the Antigravity Desktop panel, run `owlr setup --agent antigravity`.
+to restore disabled Owlr hooks. These buttons leave other skills, plugins and MCP
+servers unchanged. For the Antigravity Desktop panel, run `owlr setup --agent antigravity`.
 
 If Claude Code or Gemini CLI has disabled hooks globally, the panel offers
 a separate switch that can also reactivate other tools’ hooks. Shared or
@@ -493,13 +526,13 @@ customized definitions may require manual review. Project settings and
 managed policies can override user settings. Start a new agent session
 after setup to pick up the changes.
 
-Under **All projects**, set **Default follow** to **Auto**, a provider or
-**Off** (the initial default). **Editor watch** and **Terminal watch** are
-independent, user-wide switches backed by `owlr watch`. Turning editor watch
+Under **Settings**, set **Default agent** to **Auto**, a provider or
+**Off** (the initial default). **Show live edits** and **Show terminal commands**
+are independent, user-wide switches backed by `owlr watch`. Turning editor watch
 off pauses previews without changing which agent you follow.
 
-Your last choice under **This project** takes precedence, even if it matches
-the current default. Select **Use default** to follow global changes again.
+Your last choice under **Live → Follow** takes precedence, even if it matches
+the current default. Select **Use default** from that menu to follow global changes again.
 Sessions and subagents are specific to a workspace.
 
 - **Auto** follows one active agent at a time and switches to another only
@@ -515,6 +548,80 @@ The owl turns its head while Owlr checks the CLI and connects to the workspace.
 The status bar then shows the selection, for example **Owlr AI (Auto)** or
 **Owlr AI (Codex)**. Recent sessions are kept for a day across window reloads.
 An unattributed preview appears only in **Auto** while no agent holds it.
+
+#### Live writing with Claude Code
+
+`owlr init` and **Set up hooks** install a small Claude Code plugin in
+`~/.claude/skills/owlr-live/`. New sessions load it by themselves. While the
+model writes the arguments of an Edit or Write call, the plugin passes them to
+the local Owlr CLI, and the editor types them about a quarter of a second
+later. The frame is read-only: your file changes only when Claude Code applies
+the edit, which then opens with the new lines highlighted. A refused, failed
+or interrupted edit closes without leaving anything behind.
+
+Turning **Follow** off closes the preview. If you follow the agent again before
+it finishes, the preview catches up and continues. One you close yourself stays
+closed until the edit is applied.
+
+If you set up Claude Code with an earlier version of Owlr, a notification offers
+to turn this on. It appears once, while you follow an agent in Auto. **Turn On**
+updates the CLI if needed and adds the plugin and any missing Owlr hooks. Later,
+use **Set up hooks** under **Agents**.
+
+This needs **Typing speed** on **Auto** and a Claude Code version whose plugins
+can read a response as it streams (tested with 2.1.345). Other Claude Code
+versions and Manual speed use the replay after each edit.
+
+The source is in `plugins/claude-code/`. Setup updates its own copy and leaves
+one you have changed alone. Delete the folder to remove it.
+
+#### Live previews with Codex
+
+With **Auto** selected, Codex Desktop can send read-only drafts before
+applying a patch. Update the CLI and extension, run `owlr setup --agent codex`
+and use the **owlr-ai** skill in a new local chat. The skill asks Codex to
+send each growing patch section to `owlr live` on standard input while composing
+larger edits. Each preview is a snapshot of one file. This requires a client
+that can retain patch text across tool calls. The agent chooses when to send
+blocks. A normal patch without previews still uses Auto replay.
+
+An app-server client that already receives `item/fileChange/patchUpdated`
+can forward these JSON lines to `owlr live --events` in the thread's working
+directory. Forward `item/completed` and `turn/completed` too, so that a patch
+that fails, is declined or is interrupted closes its preview right away. Keep one
+`owlr live --events` process open for the whole turn and write every line to it:
+a separate process per line does not know which previews are open. This
+experimental event depends on the server running the turn.
+Owlr does not change server flags or attach to private Desktop connections.
+Keep the regular Codex hooks enabled for confirmation. Owlr skips replay
+only for matching drafts displayed in the editor. Unconfirmed drafts expire.
+
+#### Typing speed
+
+**Typing speed** controls the replay independently of the agent you follow.
+Choose it in the Owlr panel, click the speed in the status bar during a replay,
+or run **Owlr AI: Set Typing Speed**.
+
+- **Auto** is the default. Its speed follows the amount of text still to
+  show, queued files included: it starts large edits quickly and settles into
+  natural typing, with short pauses at line breaks. An edit takes from about
+  one to four seconds, usually less than the agent needs to write the next.
+  At high speeds it reveals complete lines.
+  When Codex reports that its response has ended, Auto immediately switches
+  to the saved files. For other agents it finishes typing in under a second
+  for one file and two at most in all. Any remaining files open at their final contents.
+  The same happens when a session or subagent ends. For Claude Code, Auto
+  reads the session transcript while a replay is running to notice an
+  interruption, or the end of a session that started in another project. If you
+  cancel Gemini CLI while a tool is running, a replay in progress can still
+  play to its end.
+- **Manual** lets you enter 1–500 characters per second. An existing numeric
+  `owlr.charactersPerSecond` setting keeps its manual speed.
+
+The default time limit per edit is 16 seconds in Auto and 6 seconds in Manual.
+Set `owlr.maxSecondsPerEdit` to override it. Pausing stops the playback clock.
+In Auto, a confirmed end still shows the result during a pause.
+Edits that have waited at least 10 seconds open at the result.
 
 Claude Code subagents run under their parent's session id. Their tool hooks
 carry `agent_id` and `agent_type`, which `owlr hook` forwards with the task

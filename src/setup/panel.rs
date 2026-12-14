@@ -1,6 +1,7 @@
 //! User-level hook controls. Compute the same change for inspection and under
 //! the setup lock, without touching skills, MCP servers or project settings.
-use super::{antigravity, config, hooks, settings_dir};
+//! The plugin for live edits counts as one more Claude Code hook.
+use super::{antigravity, config, hooks, live, settings_dir};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -35,6 +36,10 @@ fn path(agent: &str) -> io::Result<PathBuf> {
     })
 }
 
+fn skills() -> io::Result<PathBuf> {
+    Ok(settings_dir("CLAUDE_CONFIG_DIR", ".claude")?.join("skills"))
+}
+
 fn flag(value: Option<&Value>, default: bool) -> io::Result<bool> {
     match value {
         None => Ok(default),
@@ -50,29 +55,41 @@ fn plan(agent: &str, data: &mut Value) -> io::Result<Status> {
     }
     let handler = hooks::hook_handler(agent)?;
     let command = handler["command"].as_str().unwrap().to_owned();
+    let plugin = match agent {
+        "claude-code" => Some(live::inspect(&skills()?)?.ready()),
+        _ => None,
+    };
     let revision = format!(
         "{:x}",
-        Sha256::digest(serde_json::to_vec(&(agent, &command, &data))?)
+        Sha256::digest(serde_json::to_vec(&(agent, &command, &data, plugin))?)
     );
     let mut status = Status {
         active: 0,
-        total: 2,
+        total: 0,
         action: None,
         command,
         revision,
     };
     match agent {
         "claude-code" => {
-            status.total = hooks::EVENTS.len();
+            let events = hooks::events(agent).count();
+            status.total = events + 1;
             if flag(data.get("disableAllHooks"), false)? {
                 data["disableAllHooks"] = json!(false);
                 status.action = Some("global");
             } else {
-                status.active = status.total - hooks::merge(data, agent, "^(Edit|Write)$", None)?;
+                status.active = events - hooks::merge(data, agent, "^(Edit|Write)$", None)?
+                    + usize::from(plugin == Some(true));
             }
         }
-        "gemini" => gemini(data, handler, &mut status)?,
-        "antigravity" => desktop(data, &handler, &mut status)?,
+        "gemini" => {
+            status.total = GEMINI.len();
+            gemini(data, handler, &mut status)?;
+        }
+        "antigravity" => {
+            status.total = 3;
+            desktop(data, &handler, &mut status)?;
+        }
         _ => unreachable!(),
     }
     if status.active < status.total && status.action.is_none() {
@@ -99,19 +116,24 @@ fn desktop(data: &mut Value, handler: &Value, status: &mut Status) -> io::Result
             .flat_map(|p| p.values())
             .filter_map(Value::as_array)
             .flatten()
-            .filter_map(|g| g["hooks"].as_array())
-            .flatten()
+            // Stop holds handlers directly, the tool events wrap them in groups.
+            .flat_map(|g| {
+                g["hooks"]
+                    .as_array()
+                    .map_or(std::slice::from_ref(g), Vec::as_slice)
+            })
             .collect();
         if name != OWNER && !handlers.iter().any(|h| antigravity::is_handler(h)) {
             continue;
         }
         if name != OWNER
             || handlers.iter().any(|h| *h != handler)
-            || provider
-                .as_object()
-                .unwrap()
-                .keys()
-                .any(|key| !matches!(key.as_str(), "enabled" | "PreToolUse" | "PostToolUse"))
+            || provider.as_object().unwrap().keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "enabled" | "PreToolUse" | "PostToolUse" | "Stop"
+                )
+            })
         {
             status.action = Some("review");
             return Ok(());
@@ -125,17 +147,19 @@ fn desktop(data: &mut Value, handler: &Value, status: &mut Status) -> io::Result
     Ok(())
 }
 
-const GEMINI: [(&str, &str, &str); 2] = [
+// AfterAgent marks the end of a response and takes no tool matcher.
+const GEMINI: [(&str, &str, Option<&str>); 3] = [
     (
         "BeforeTool",
         "owlr-ai-before-tool",
-        "^(write_file|replace)$",
+        Some("^(write_file|replace)$"),
     ),
     (
         "AfterTool",
         "owlr-ai-after-tool",
-        "^(read_file|write_file|replace)$",
+        Some("^(read_file|write_file|replace)$"),
     ),
+    ("AfterAgent", "owlr-ai-after-agent", None),
 ];
 
 fn gemini(data: &mut Value, mut handler: Value, status: &mut Status) -> io::Result<()> {
@@ -169,7 +193,10 @@ fn gemini(data: &mut Value, mut handler: Value, status: &mut Status) -> io::Resu
                     .ok_or_else(|| io::Error::other("invalid Gemini handlers"))?
                 {
                     if hook["name"] == name || hook["command"] == handler["command"] {
-                        if *hook != handler || group["matcher"] != matcher || present {
+                        if *hook != handler
+                            || group.get("matcher").and_then(Value::as_str) != matcher
+                            || present
+                        {
                             status.action = Some("review");
                             return Ok(());
                         }
@@ -187,10 +214,11 @@ fn gemini(data: &mut Value, mut handler: Value, status: &mut Status) -> io::Resu
             if data["hooks"].get(event).is_none() {
                 data["hooks"][event] = json!([]);
             }
-            data["hooks"][event]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"matcher":matcher, "hooks":[handler]}));
+            let mut group = json!({"hooks":[handler]});
+            if let Some(matcher) = matcher {
+                group["matcher"] = json!(matcher);
+            }
+            data["hooks"][event].as_array_mut().unwrap().push(group);
         }
     }
     if !enable.is_empty() {
@@ -221,6 +249,7 @@ fn execute(agent: &str, revision: Option<&str>) -> io::Result<Status> {
     let path = path(agent)?;
     if let Some(expected) = revision {
         fs::create_dir_all(path.parent().unwrap())?;
+        let mut setup = false;
         config::update(&path, |data| {
             let status = plan(agent, data)?;
             if status.revision != expected
@@ -230,8 +259,12 @@ fn execute(agent: &str, revision: Option<&str>) -> io::Result<Status> {
                     "hook settings changed or require manual review",
                 ));
             }
+            setup = status.action == Some("setup");
             Ok(true)
         })?;
+        if setup && agent == "claude-code" {
+            live::install(&skills()?)?;
+        }
     }
     plan(agent, &mut config::read(&path)?)
 }

@@ -11,6 +11,7 @@
         "matcher": "^(read_file|write_file|edit_file)$",
         "hooks": [{ "type": "command", "command": "owlr hook --agent antigravity" }]
       }
-    ]
+    ],
+    "Stop": [{ "type": "command", "command": "owlr hook --agent antigravity" }]
   }
 }

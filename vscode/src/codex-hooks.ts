@@ -66,7 +66,7 @@ function actionable(status: HookStatus, hooks: Hook[], edit?: Edit): Plan {
 async function plan(client: Client, roots: string[]): Promise<Plan> {
     const cwds = roots.length ? roots : [homedir()];
     if (!existsSync(installedCli())) {
-        return { status: { label: "CLI required", detail: "Install the global Owlr CLI to use Codex hooks." } };
+        return { status: { label: "CLI required", detail: "Install the global Owlr CLI to manage hooks." } };
     }
     const setup = (count: number, hooks: Hook[]) => actionable({
         label: "Not configured · " + count + "/" + events.length, action: "Set up Codex",
@@ -93,7 +93,7 @@ async function plan(client: Client, roots: string[]): Promise<Plan> {
         type Settings = { config: { features?: { hooks?: boolean } } };
         const account = await client.request<Settings>("config/read", {});
         if (account.config.features?.hooks === false) {
-            return actionable({ label: "Disabled in Codex", action: "Enable Codex hooks",
+            return actionable({ label: "Disabled for account", action: "Enable hooks for this account",
                 detail: "Hook support is off for this account. Turning it on also allows other trusted hooks to run." },
                 hooks, { keyPath: "features.hooks", value: true, mergeStrategy: "replace" });
         }
