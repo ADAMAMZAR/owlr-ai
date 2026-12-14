@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { randomBytes } from "node:crypto";
-import { readFileSync, unwatchFile, watchFile } from "node:fs";
+import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { CodexConnection } from "./codex-client";
 import { codexHome, enableHooks, inspectHooks } from "./codex-hooks";
@@ -9,6 +9,7 @@ import { bundledCli, installedCli, resolveCli } from "./cli";
 import { CliStatus, discoverAgents, extensionBuild, inspectCli } from "./cli-status";
 import { FollowTarget, names, sameTarget } from "./follow";
 import { watchSetting } from "./watch";
+import { watchPath } from "./watch-path";
 import type { OwlStatus } from "./startup";
 
 type Choice = vscode.QuickPickItem & { target?: FollowTarget };
@@ -430,18 +431,30 @@ export class Controls {
         });
         // A global install may also be replaced atomically by another window or Cargo.
         const installed = installedCli();
-        const refreshHooks = () => { if (!this.pending.has("hooks")) void this.checkHooks(); };
-        const changed = () => { if (view.visible) { void this.checkCli(); refreshHooks(); } };
-        watchFile(installed, { interval: 1000, persistent: false }, changed);
+        let refresh: NodeJS.Timeout | undefined;
+        let cliChanged = false;
+        const refreshHooks = () => {
+            if (!view.visible) return;
+            // A single atomic save can produce several notifications.
+            refresh ??= setTimeout(() => {
+                refresh = undefined;
+                if (!view.visible) return;
+                if (cliChanged) void this.checkCli();
+                cliChanged = false;
+                if (!this.pending.has("hooks")) void this.checkHooks();
+            }, 100);
+        };
+        const cliWatcher = watchPath(installed, () => { cliChanged = true; refreshHooks(); });
         const configs = ["config.toml", "hooks.json"].map(file => path.join(codexHome, file)).concat(settingsFiles);
-        for (const file of configs) watchFile(file, { interval: 1000, persistent: false }, refreshHooks);
+        const watchers = configs.map(file => watchPath(file, refreshHooks));
         const folders = vscode.workspace.onDidChangeWorkspaceFolders(refreshHooks);
         view.onDidDispose(() => {
             this.hookCheck++;
             this.hooks.clear();
             folders.dispose();
-            for (const file of configs) unwatchFile(file, refreshHooks);
-            unwatchFile(installed, changed);
+            clearTimeout(refresh);
+            watchers.forEach(w => w.dispose());
+            cliWatcher.dispose();
             receive.dispose();
             visibility.dispose();
             if (this.view === view) {

@@ -4,7 +4,7 @@
 use super::{
     model::{ClientCall, Route},
     pages::app_path,
-    scan::{Project, is_identifier, line_of, normalize_target, path_matches, string_at},
+    scan::{Project, is_identifier, normalize_target, path_matches, string_at},
 };
 
 const NEST_METHODS: &[(&str, &str)] = &[
@@ -27,8 +27,9 @@ pub fn scan(project: &Project, file: &str, text: &str) -> Vec<Route> {
 }
 
 /// NestJS controllers: `@Controller('prefix')` and method decorators.
-pub fn nest(file: &str, text: &str) -> Vec<Route> {
+fn nest(file: &str, text: &str) -> Vec<Route> {
     let mut routes = Vec::new();
+    if !text.contains("@Controller(") { return routes; }
     let mut prefix: Option<String> = None;
     let mut class = String::new();
     let mut pending: Vec<(String, String)> = Vec::new();
@@ -75,11 +76,10 @@ pub fn nest(file: &str, text: &str) -> Vec<Route> {
 
 /// Next.js App Router handlers: `app/**/route.ts` exporting `GET`, `POST`, …
 fn next_handlers(project: &Project, file: &str, text: &str) -> Vec<Route> {
-    let Some(package) = project.package_of(file).filter(|p| p.depends_on("next")) else { return Vec::new() };
-    let rest = &file[package.prefix().len()..];
+    let Some(rest) = project.package_of(file).filter(|p| p.next).and_then(|p| p.relative(file)) else { return Vec::new() };
     let rest = rest.strip_prefix("src/").unwrap_or(rest);
     let Some(inside) = rest.strip_prefix("app/") else { return Vec::new() };
-    let Some((dir, name)) = inside.rsplit_once('/').or(Some(("", inside))) else { return Vec::new() };
+    let (dir, name) = inside.rsplit_once('/').unwrap_or(("", inside));
     if name.split('.').next() != Some("route") {
         return Vec::new();
     }
@@ -112,6 +112,7 @@ fn next_handlers(project: &Project, file: &str, text: &str) -> Vec<Route> {
 /// `fetch(url, { method })` calls whose URL is a path on some API.
 pub fn client_calls(file: &str, text: &str) -> Vec<ClientCall> {
     let mut calls = Vec::new();
+    let (mut previous, mut line) = (0, 1);
     for (at, _) in text.match_indices("fetch(") {
         if text[..at].ends_with(|c: char| is_identifier(c) || c == '.') && !text[..at].ends_with("window.") {
             continue;
@@ -129,7 +130,9 @@ pub fn client_calls(file: &str, text: &str) -> Vec<ClientCall> {
                 string_at(text, value).map(|(s, _)| s.to_ascii_uppercase())
             })
             .unwrap_or_else(|| "GET".to_string());
-        calls.push(ClientCall { file: file.to_string(), line: line_of(text, at), method, path, route: None });
+        line += text[previous..at].matches('\n').count();
+        previous = at;
+        calls.push(ClientCall { file: file.to_string(), line, method, path, route: None });
     }
     calls
 }
@@ -137,12 +140,11 @@ pub fn client_calls(file: &str, text: &str) -> Vec<ClientCall> {
 /// Links each call to the route it requests.
 pub fn resolve_calls(calls: &mut [ClientCall], routes: &[Route]) {
     for call in calls {
-        let mut candidates: Vec<&Route> = routes
+        call.route = routes
             .iter()
             .filter(|r| (r.method == call.method || r.method == "ALL") && path_matches(&r.path, &call.path))
-            .collect();
-        candidates.sort_by_key(|r| r.path.matches(':').count());
-        call.route = candidates.first().map(|r| r.key());
+            .min_by_key(|r| r.path.matches(':').count())
+            .map(Route::key);
     }
 }
 
@@ -192,6 +194,17 @@ mod tests {
         let text = "@Controller('cart')\nexport class CartController {\n  @Get()\n  get() {}\n\n  @Delete('items/:id')\n  @HttpCode(204)\n  async removeItem(@Param('id') id: number) {}\n}\n@Controller()\nexport class UsersController {\n  @Get('me')\n  me() {}\n}\n";
         let routes: Vec<_> = nest("c.ts", text).into_iter().map(|r| format!("{} {} {}", r.method, r.path, r.handler)).collect();
         assert_eq!(routes, ["GET /cart CartController.get", "DELETE /cart/items/:id CartController.removeItem", "GET /me UsersController.me"]);
+    }
+
+    #[test]
+    fn resolves_the_first_most_specific_route() {
+        let routes = nest("a.ts", "@Controller('users')\n@Get(':id')\nbyId() {}\n@All('me')\nme() {}\n@Get('me')\ngetMe() {}");
+        let mut calls = client_calls("b.ts", "fetch('/users/me'); fetch('/users/1');\nfetch('other');\nfetch('/missing')");
+        resolve_calls(&mut calls, &routes);
+        assert_eq!(calls[0].route.as_deref(), Some("ALL /users/me"));
+        assert_eq!(calls[1].route.as_deref(), Some("GET /users/:id"));
+        assert_eq!(calls[2].line, 3);
+        assert_eq!(calls[2].route, None);
     }
 
     #[test]

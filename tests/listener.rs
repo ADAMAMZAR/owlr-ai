@@ -68,6 +68,8 @@ fn editor_hook_finds_the_listener_from_a_subdirectory() {
     // Keep a terminal request open while the listener serves another client.
     let launch = |name| {
         cli()
+            .env("CODEX_SESSION_ID", "codex-session")
+            .env("CLAUDE_CODE_SESSION_ID", "claude-session")
             .args(["run", "--raw", "--agent", name, "cargo test"])
             .current_dir(&nested)
             .stdout(Stdio::piped())
@@ -81,6 +83,7 @@ fn editor_hook_finds_the_listener_from_a_subdirectory() {
     let job: Value = serde_json::from_str(line.strip_prefix("TERM ").unwrap()).unwrap();
     assert_eq!(job["command"], "cargo test");
     assert_eq!(job["agent"], "codex");
+    assert_eq!(job["session_id"], "codex-session");
     // A second command of the same agent reaches the editor, which may queue it.
     let second = launch("codex");
     line.clear();
@@ -105,6 +108,7 @@ fn editor_hook_finds_the_listener_from_a_subdirectory() {
     events.read_line(&mut line).unwrap();
     let other: Value = serde_json::from_str(line.strip_prefix("TERM ").unwrap()).unwrap();
     assert_eq!(other["agent"], "claude-code");
+    assert_eq!(other["session_id"], "claude-session");
     assert_ne!(other["request"], job["request"]);
     let pipe = listener.stdin.as_mut().unwrap();
     writeln!(pipe, "{}", json!({"terminal":other["request"],"exit":3})).unwrap();

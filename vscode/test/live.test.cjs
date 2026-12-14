@@ -1,6 +1,27 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { LiveEdit, LiveEdits } = require("../out/live");
+const { countNewlines } = require("../out/patch");
+
+test("LF positions use UTF-16 offsets including leading and consecutive newlines", () => {
+    const text = "\n🦉\n\nabc\n";
+    for (let end = 0; end <= text.length; end++) {
+        assert.equal(countNewlines(text, end), text.slice(0, end).split("\n").length - 1);
+    }
+    assert.equal(countNewlines(text), 4);
+});
+
+test("live frames keep the untouched suffix after skipped and rewritten lines", () => {
+    const edit = LiveEdit.create("drop\nkeep 🦉\nconst old\n\nlast\n");
+    edit.add(0, "keep 🦉\nconst new\n");
+    for (let i = 0; i < 10; i++) edit.tick(150);
+    assert.equal(edit.text, "keep 🦉\nconst new\n\nlast\n");
+    assert.equal(edit.cursor, "keep 🦉\nconst new\n".length);
+    edit.add(1, "\nlast\n");
+    edit.end();
+    for (let i = 0; i < 10; i++) edit.tick(150);
+    assert.equal(edit.text, "keep 🦉\nconst new\n\nlast\n");
+});
 
 /** Feeds `text` in pieces, ticking in between, and returns every frame shown. */
 function write(edit, text, size = 20, after = () => {}) {

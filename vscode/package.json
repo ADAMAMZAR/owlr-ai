@@ -118,6 +118,10 @@
       "scope": "window",
       "markdownDescription": "Terminal tabs each agent can use at once for `owlr run`. Further commands wait in line until a tab is free. Commands run one after another share the first tab, which keeps its directory and variables."
     },
+        "owlr.terminalIdleMinutes": {
+          "type": ["integer", "null"], "minimum": 3, "default": 5, "scope": "window",
+          "markdownDescription": "Close idle extra agent tabs after this many minutes, or sooner when all known sessions using the tab end. Active processes, PowerShell jobs or inconclusive checks postpone closure by another interval. The first tab and tabs used manually stay open. Closing a tab discards its shell state. Set to `null` to disable automatic closure."
+        },
     "owlr.structureSnapshots": {
           "type": "boolean", "default": true, "scope": "resource",
           "description": "After each prompt, run `owlr map` in the background and show what the change group did to the project structure (tables, routes, pages, module dependencies). It runs in the editor only and adds nothing to the agent's context. Applies when the folder's listener starts."

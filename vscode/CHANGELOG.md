@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Changed
+
+- Idle extra agent terminals close after 5 minutes, or sooner in VS Code when
+  their sessions end. If Owlr finds active processes or PowerShell jobs,
+  or cannot verify that the shell is idle, it waits another full interval.
+  The first tab and manually used tabs stay open. Set
+  `owlr.terminalIdleMinutes` to at least 3 or to `null` to keep all tabs open.
+- Owlr reduces background checks for installed agents, watches configuration
+  files for changes and limits the memory used by cached project maps.
+- Live previews reuse the unchanged lines of large files. Project maps skip
+  unrelated JSON and SQL content and use less memory when matching routes.
+- Smaller bundled CLI builds. The Windows extension now ships one copy of
+  the CLI, shared with its installer.
+
 ## 0.1.25 - 2026-12-14
 
 ### Added

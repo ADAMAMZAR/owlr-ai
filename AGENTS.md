@@ -48,7 +48,7 @@ the repository root and npm commands in `vscode/`.
 | VS Code extension | Run `npm ci`, then `npm test`. This compiles TypeScript and runs the Node tests. To iterate on one suite, run `npm run build` and then, for example, `node --test test/watch.test.cjs`. |
 | Live previews | `cargo build --locked`, then `npm run test:host`. It opens a separate VS Code with temporary settings and simulated agents. Set `VSCODE_EXECUTABLE` outside macOS. |
 | CLI/editor interaction | Run both suites and exercise the changed command with the extension connected to a trusted local workspace. Report which editor and operating system you used for the manual check. |
-| Map extraction | `cargo test --locked --test map -- --nocapture`. The ground-truth check uses `../owlr-map-lab` or `OWLR_MAP_LAB` and reports a skip when the lab is absent. |
+| Map extraction and diffs | `cargo test --locked --test map`. The tests create temporary projects. |
 
 For packaging changes, see [Marketplace packages](README.md#marketplace-packages).
 The Windows x64 VSIX includes the CLI and installer. The universal VSIX

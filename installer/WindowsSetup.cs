@@ -60,15 +60,29 @@ internal static class WindowsSetup
 
     private static void InstallBinary(string destination)
     {
-        using (var payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("owlr.exe"))
+        var setup = Assembly.GetExecutingAssembly();
+        // Keep the verified file open through the copy, denying writes and replacement.
+        using (var digest = setup.GetManifestResourceStream("owlr.sha256"))
+        using (var payload = digest == null ? setup.GetManifestResourceStream("owlr.exe")
+            : File.OpenRead(Path.Combine(Path.GetDirectoryName(setup.Location), "owlr.exe")))
         {
             if (payload == null) throw new InvalidDataException("The installer has no CLI payload.");
-            if (File.Exists(destination))
+            if (digest != null || File.Exists(destination))
             {
-                using (var current = File.OpenRead(destination))
                 using (var sha = SHA256.Create())
                 {
-                    if (sha.ComputeHash(current).SequenceEqual(sha.ComputeHash(payload))) return;
+                    var hash = sha.ComputeHash(payload);
+                    if (digest != null)
+                    {
+                        using (var reader = new StreamReader(digest))
+                            if (BitConverter.ToString(hash).Replace("-", "") != reader.ReadToEnd())
+                                throw new InvalidDataException("The bundled CLI does not match the installer.");
+                    }
+                    if (File.Exists(destination))
+                    {
+                        using (var current = File.OpenRead(destination))
+                            if (sha.ComputeHash(current).SequenceEqual(hash)) return;
+                    }
                 }
                 payload.Position = 0;
             }

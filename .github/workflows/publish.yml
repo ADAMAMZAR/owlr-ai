@@ -26,7 +26,14 @@ jobs:
           - runner: macos-26-intel
             platform: darwin-x64
           - runner: ubuntu-latest
-            platform: linux
+            platform: linux-x64
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-latest
+            platform: linux-arm64
+            target: aarch64-unknown-linux-musl
+          - runner: ubuntu-latest
+            platform: linux-armhf
+            target: armv7-unknown-linux-musleabihf
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -48,6 +55,9 @@ jobs:
           }
 
       - uses: ./.github/actions/test
+        with:
+          # Keep one full suite per host. All packages still gate publication.
+          package-only: ${{ startsWith(matrix.platform, 'linux-arm') }}
 
       - name: Build Windows x64 and universal packages
         if: runner.os == 'Windows'
@@ -60,20 +70,27 @@ jobs:
 
       - name: Build and verify Linux and Alpine packages
         if: runner.os == 'Linux'
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          TARGET: ${{ matrix.target }}
         run: |
-          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
+          rustup target add "$TARGET"
           python3 -m pip install --only-binary=:all: --no-deps --target "$RUNNER_TEMP/tools" ziglang==0.14.1
           export PATH="$RUNNER_TEMP/tools/ziglang:$PATH"
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-user
-          for target in linux-x64 linux-arm64 linux-armhf alpine-x64 alpine-arm64; do
-            bash vscode/scripts/package-unix.sh "$GITHUB_REPOSITORY" "$target"
-          done
+          if [[ $PLATFORM != linux-x64 ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends qemu-user
+          fi
+          bash vscode/scripts/package-unix.sh "$GITHUB_REPOSITORY" "$PLATFORM"
+          if [[ $PLATFORM != linux-armhf ]]; then
+            bash vscode/scripts/package-unix.sh "$GITHUB_REPOSITORY" "alpine-${PLATFORM#linux-}"
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: marketplace-vsix-${{ matrix.platform }}
           path: vscode/dist/*.vsix
+          compression-level: 0 # VSIX files are already ZIP archives.
           if-no-files-found: error
 
   publish:

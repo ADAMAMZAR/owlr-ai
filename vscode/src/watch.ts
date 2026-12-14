@@ -1,4 +1,5 @@
-import { existsSync, watch, watchFile, unwatchFile, FSWatcher } from "node:fs";
+import { existsSync } from "node:fs";
+import { watchPath } from "./watch-path";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import * as path from "node:path";
@@ -20,25 +21,7 @@ export function watchSetting(target: "terminal" | "vscode", onChange: (enabled: 
             onChange(enabled);
         }
     }
-    let watcher: FSWatcher | undefined;
-    // macOS starts watching a moment after this call returns, and a switch in
-    // between would go unnoticed until the next one.
-    const recheck = setTimeout(refresh, 1000).unref();
-    function poll() {
-        watcher?.close();
-        watcher = undefined;
-        watchFile(marker, { persistent: false, interval: 250 }, refresh);
-        refresh();
-    }
-    try {
-        watcher = watch(dir, { persistent: false }, (_, file) => {
-            if (!file || file === name) refresh();
-        });
-        watcher.once("error", poll);
-    } catch {
-        // A new installation may not have a settings directory yet.
-        poll();
-    }
+    const watcher = watchPath(marker, refresh, 250);
     refresh();
     function set(cli: string, enabled: boolean) {
         return new Promise<void>((resolve, reject) => {
@@ -51,9 +34,5 @@ export function watchSetting(target: "terminal" | "vscode", onChange: (enabled: 
                 });
         });
     }
-    return { set, dispose() {
-        clearTimeout(recheck);
-        if (watcher) watcher.close();
-        else unwatchFile(marker, refresh);
-    } };
+    return { set, dispose: watcher.dispose };
 }

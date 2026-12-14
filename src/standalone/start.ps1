@@ -6,12 +6,33 @@ function Write-OwlrEnd([int]$code) {
 }
 $owlrHostProcess = [Diagnostics.Process]::GetProcessById([int]$env:OWLR_HOST_PID)
 $owlrGo = [System.Threading.EventWaitHandle]::OpenExisting('Local\owlr-' + $env:OWLR_FRAME_ID)
+$owlrExited = [System.Threading.ManualResetEvent]::new($false)
+$owlrExited.SafeWaitHandle = [Microsoft.Win32.SafeHandles.SafeWaitHandle]::new($owlrHostProcess.Handle, $false)
+# Keep the array typed so WaitAny can reuse it without converting Object[].
+[System.Threading.WaitHandle[]]$owlrWaitHandles = @($owlrGo, $owlrExited)
+if ($env:OWLR_EXTRA_TAB) {
+    try {
+        $owlrProbe = [System.Threading.EventWaitHandle]::OpenExisting('Local\owlr-' + $env:OWLR_FRAME_ID + '-probe')
+        $owlrWaitHandles = @($owlrGo, $owlrExited, $owlrProbe)
+    } catch { }
+}
 Write-OwlrEnd 0
 $owlrNativeCode = 0
 while ($true) {
-    # The host signals the event after writing the job: an idle tab uses no CPU.
-    while (!$owlrGo.WaitOne(1000)) {
-        if ($owlrHostProcess.HasExited) { return }
+    $owlrSignal = [System.Threading.WaitHandle]::WaitAny($owlrWaitHandles)
+    if ($owlrSignal -ne 0) {
+        if ($owlrSignal -eq 1) { return }
+        & {
+            try {
+                $token = [IO.File]::ReadAllText([IO.Path]::Combine($env:OWLR_SESSION_DIR, 'probe'))
+                foreach ($job in (Microsoft.PowerShell.Core\Get-Job -ErrorAction Stop)) {
+                    if ($job.State -notin 'Completed', 'Failed', 'Stopped') { return }
+                }
+                $ack = [System.Threading.EventWaitHandle]::OpenExisting('Local\owlr-' + $token)
+                try { [void]$ack.Set() } finally { $ack.Dispose() }
+            } catch { }
+        }
+        continue
     }
     $global:owlrJobStatus = $null
     $global:LASTEXITCODE = $owlrNativeCode

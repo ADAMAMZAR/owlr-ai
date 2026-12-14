@@ -3,6 +3,25 @@
 if (Test-Path variable:global:__owlrOriginalPrompt) { return }
 $global:__owlrOriginalPrompt = $function:prompt
 
+if ($env:OWLR_JOB_DIRECTORY) {
+    try {
+        $global:__owlrJobs = [IO.FileSystemWatcher]::new($env:OWLR_JOB_DIRECTORY, 'check-*')
+        $null = Microsoft.PowerShell.Utility\Register-ObjectEvent $global:__owlrJobs Created -SupportEvent -Action {
+            try {
+                foreach ($job in (Microsoft.PowerShell.Core\Get-Job -ErrorAction Stop)) {
+                    if ($job.State -notin 'Completed', 'Failed', 'Stopped') { return }
+                }
+                $name = $EventArgs.Name
+                if ($name -match '^check-[0-9a-f-]{36}$') {
+                    [IO.File]::Move($EventArgs.FullPath, [IO.Path]::Combine($Sender.Path, 'idle-' + $name.Substring(6)))
+                }
+            } catch { }
+        }
+        $global:__owlrJobs.EnableRaisingEvents = $true
+    } catch { }
+    Remove-Item Env:OWLR_JOB_DIRECTORY
+}
+
 function global:prompt {
     $succeeded = $global:?
     Set-StrictMode -Off

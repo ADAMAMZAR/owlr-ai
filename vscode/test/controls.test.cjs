@@ -179,6 +179,7 @@ test("live writing is offered only to someone following Claude Code in Auto", as
     let focus, detected = new Map([["claude-code", "cli"]]);
     t.mock.method(cliStatus, "inspectCli", async () => ({ label: "Global v1" }));
     t.mock.method(cliStatus, "discoverAgents", async () => detected);
+    t.mock.method(codexHooks, "inspectHooks", async () => ({ label: "Enabled · 5/5" }));
     t.mock.method(agentHooks, "inspectAgentHooks", async () => ({ label: "Enabled · 7/7" }));
     vscode.commands = { registerCommand: () => disposable, executeCommand() {} };
     vscode.window = { registerWebviewPanelSerializer: () => disposable, onDidEndTerminalShellExecution: () => disposable,

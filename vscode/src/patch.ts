@@ -16,6 +16,13 @@ export interface FileChange {
 
 export type Lines = [number, number]; // zero-based, inclusive
 
+/** Count LF separators before a UTF-16 offset without splitting the document. */
+export function countNewlines(text: string, end = text.length) {
+    let count = 0;
+    for (let at = text.indexOf("\n"); at >= 0 && at < end; at = text.indexOf("\n", at + 1)) count++;
+    return count;
+}
+
 // Codex Desktop publishes unified diffs with coordinates in the *new* file.
 export function desktopUpdate(path: string, diff: string): FileChange {
     const hunks: Hunk[] = [];

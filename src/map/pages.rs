@@ -18,10 +18,9 @@ pub struct Site {
 /// Finds the pages of every package that depends on `next`.
 pub fn pages(project: &Project) -> Site {
     let mut site = Site { pages: Vec::new(), layouts: BTreeMap::new() };
-    for package in project.packages.iter().filter(|p| p.depends_on("next")) {
-        let prefix = package.prefix();
-        for file in project.files.iter().filter(|f| f.starts_with(&prefix)) {
-            let rest = &file[prefix.len()..];
+    for package in project.packages.iter().filter(|p| p.next) {
+        for file in &project.files {
+            let Some(rest) = package.relative(file) else { continue };
             let rest = rest.strip_prefix("src/").unwrap_or(rest);
             if let Some(inside) = rest.strip_prefix("app/") {
                 let (dir, name) = inside.rsplit_once('/').unwrap_or(("", inside));
@@ -73,13 +72,14 @@ pub fn app_path(dir: &str) -> String {
 /// Links (`href`, `router.push`, `redirect`) and the pages they lead to,
 /// attributed to the pages or layouts that render them.
 pub fn navigation(project: &Project, imports: &Imports, site: &Site) -> Vec<Navigation> {
+    if site.pages.is_empty() { return Vec::new(); }
     let page_of: BTreeMap<&str, &str> = site.pages.iter().map(|p| (p.file.as_str(), p.path.as_str())).collect();
     let mut by_specificity: Vec<&Page> = site.pages.iter().collect();
     by_specificity.sort_by_key(|p| p.path.matches('[').count());
     let mut edges = BTreeMap::new();
     for (file, text) in project.code_files() {
         for (offset, raw) in links(text) {
-            let Some(target) = normalize_target(&raw) else { continue };
+            let Some(target) = normalize_target(raw) else { continue };
             let Some(to) = by_specificity.iter().find(|p| path_matches(&p.path, &target)) else { continue };
             let symbol = enclosing_symbol(text, offset);
             let mut froms = BTreeSet::new();
@@ -178,7 +178,7 @@ fn enclosing_symbol(text: &str, offset: usize) -> Option<Symbol> {
 }
 
 /// Raw targets of `href=`, `router.push(`, `router.replace(` and `redirect(`.
-fn links(text: &str) -> Vec<(usize, String)> {
+fn links(text: &str) -> Vec<(usize, &str)> {
     let mut links = Vec::new();
     for marker in ["href=", "router.push(", "router.replace(", "redirect(", "permanentRedirect("] {
         for (at, _) in text.match_indices(marker) {
@@ -189,7 +189,7 @@ fn links(text: &str) -> Vec<(usize, String)> {
             let skip = text[start..].len() - text[start..].trim_start_matches([' ', '{']).len();
             start += skip;
             if let Some((target, _)) = string_at(text, start) {
-                links.push((at, target.to_string()));
+                links.push((at, target));
             }
         }
     }
@@ -212,7 +212,7 @@ mod tests {
     fn finds_links_and_their_component() {
         let text = "import Link from 'next/link';\n\nexport function Card() {\n  return <Link href={`/products/${id}`}>x</Link>;\n}\n\nexport default function Page() {\n  router.push('/orders');\n}\n";
         let links = links(text);
-        assert_eq!(links.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["/products/${id}", "/orders"]);
+        assert_eq!(links.iter().map(|l| l.1).collect::<Vec<_>>(), ["/products/${id}", "/orders"]);
         assert_eq!(enclosing_symbol(text, links[0].0).unwrap().name, "Card");
         let page = enclosing_symbol(text, links[1].0).unwrap();
         assert!(page.default && page.name == "Page");

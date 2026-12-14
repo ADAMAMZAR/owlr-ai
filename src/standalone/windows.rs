@@ -13,7 +13,7 @@ use std::{
     path::PathBuf,
     process::{Command, ExitCode},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -21,9 +21,23 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "processes.rs"]
+mod processes;
 #[path = "session.rs"]
 mod session;
 pub(crate) use session::{done, wait};
+
+pub(crate) fn idle(pid: &str) -> ExitCode {
+    if pid
+        .parse::<u32>()
+        .is_ok_and(|pid| pid != 0 && processes::idle(pid, None))
+    {
+        println!("idle");
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
 
 fn agent_info(agent: Agent) -> (&'static str, &'static str, &'static str) {
     match agent {
@@ -78,16 +92,34 @@ const BUSY: &str = "Terminal tab is busy";
 const DEFAULT_TABS: usize = 3;
 const MAX_TABS: usize = 8;
 
-/// Tabs each agent may use per project and shell: `agentTerminals` in
-/// `~/.owlr/preferences.json`, like the `owlr.agentTerminals` editor setting.
+fn preferences() -> Option<serde_json::Value> {
+    let path = env::home_dir()?.join(".owlr/preferences.json");
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(json!({})),
+        Err(_) => None,
+    }
+}
+
+/// Tabs each agent may use per project and shell, like the editor setting.
 fn tab_limit() -> usize {
-    env::home_dir()
-        .and_then(|home| fs::read(home.join(".owlr/preferences.json")).ok())
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    preferences()
         .and_then(|prefs| prefs["agentTerminals"].as_u64())
         .map_or(DEFAULT_TABS, |n| {
             usize::try_from(n).unwrap_or(MAX_TABS).clamp(1, MAX_TABS)
         })
+}
+
+fn idle_limit(slot: usize, manual: bool, prefs: Option<&serde_json::Value>) -> Option<Duration> {
+    if slot == 0 || manual {
+        return None;
+    }
+    // Never close a tab on a partial or unreadable preferences file.
+    let minutes = match prefs?.as_object()?.get("terminalIdleMinutes") {
+        None => 5,
+        Some(value) => value.as_u64()?.max(3),
+    };
+    Some(Duration::from_secs(minutes.saturating_mul(60)))
 }
 
 /// The registration file of a tab and the Windows Terminal window of its
@@ -282,15 +314,22 @@ fn serve(shell: &str, id: &str, program: &Path, slot: usize) -> io::Result<()> {
         _ => return Err(io::Error::other("unknown terminal agent")),
     };
     let (path, _) = address(&env::current_dir()?, agent, shell, slot)?;
-    let mut session = session::Session::start(shell, program)?;
+    let mut session = session::Session::start(shell, program, slot != 0)?;
     let registry = listener::register(path)?;
     let socket = registry.socket.try_clone()?;
     let key = registry.key;
     let busy = Arc::new(AtomicBool::new(false));
     let running = busy.clone();
+    let wake = Arc::new(session::Event::wakeup()?);
+    let signal = wake.clone();
+    // A client that has completed the handshake must still receive its reply
+    // if the idle deadline falls between authentication and claiming the tab.
+    let admitting = Arc::new(Mutex::new(()));
+    let accepting = admitting.clone();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         for mut stream in socket.incoming().map_while(Result::ok) {
+            let _guard = accepting.lock().unwrap();
             let Ok(frame) = listener::receive(&mut stream, &key) else {
                 continue;
             };
@@ -314,10 +353,12 @@ fn serve(shell: &str, id: &str, program: &Path, slot: usize) -> io::Result<()> {
                 running.store(false, Ordering::Release);
                 continue;
             }
-            if tx.send((request.command, stream)).is_err() {
+            if tx.send((request.command, stream)).is_err() || signal.set().is_err() {
                 break;
             }
         }
+        drop(tx);
+        let _ = signal.set();
     });
     println!(
         "{} · {} · {}",
@@ -326,20 +367,55 @@ fn serve(shell: &str, id: &str, program: &Path, slot: usize) -> io::Result<()> {
         env::current_dir()?.display()
     );
     let console = io::stdin().is_terminal();
+    let mut manual = false;
+    let mut idle_since = Instant::now();
+    let mut limit = if slot == 0 {
+        None
+    } else {
+        idle_limit(slot, manual, preferences().as_ref())
+    };
     loop {
-        let (command, mut stream) = match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok((command, stream)) => {
+        let timeout = limit.map(|duration| duration.saturating_sub(idle_since.elapsed()));
+        let (command, mut stream) = match session.wait_idle(&wake, console, timeout)? {
+            session::Ready::Request => {
+                let Ok((command, stream)) = rx.recv() else {
+                    break;
+                };
                 println!("> {command}");
                 (command, Some(stream))
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if session.closed()? {
-                    break;
-                }
-                if !console || !key_available() || busy.swap(true, Ordering::AcqRel) {
+            session::Ready::Closed => break,
+            session::Ready::Timeout => {
+                limit = idle_limit(slot, manual, preferences().as_ref());
+                if limit.is_none_or(|duration| idle_since.elapsed() < duration) {
                     continue;
                 }
+                if !session.safe_to_close() {
+                    idle_since = Instant::now();
+                    continue;
+                }
+                let _guard = admitting.lock().unwrap();
+                if console && key_available() {
+                    continue;
+                }
+                if !busy.swap(true, Ordering::AcqRel) {
+                    break;
+                }
+                // A request owns the tab and will signal us after the acknowledgement.
+                limit = None;
+                continue;
+            }
+            session::Ready::Input => {
+                if !key_available() {
+                    session::discard_notification()?;
+                    continue;
+                }
+                manual = true;
+                let guard = admitting.lock().unwrap();
+                if busy.swap(true, Ordering::AcqRel) {
+                    continue;
+                }
+                drop(guard);
                 print!("> ");
                 io::stdout().flush()?;
                 let mut line = String::new();
@@ -359,6 +435,12 @@ fn serve(shell: &str, id: &str, program: &Path, slot: usize) -> io::Result<()> {
         if closed {
             break;
         }
+        idle_since = Instant::now();
+        if slot != 0 && !manual {
+            limit = idle_limit(slot, manual, preferences().as_ref());
+        } else {
+            limit = None;
+        }
     }
     Ok(())
 }
@@ -369,4 +451,25 @@ fn key_available() -> bool {
     }
     // The CRT only peeks at the console input queue, leaving the full line for read_line.
     unsafe { _kbhit() != 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_automatic_extra_tabs_expire() {
+        let defaults = json!({});
+        assert_eq!(idle_limit(0, false, Some(&defaults)), None);
+        assert_eq!(idle_limit(1, true, Some(&defaults)), None);
+        assert_eq!(idle_limit(1, false, None), None);
+        assert_eq!(
+            idle_limit(1, false, Some(&defaults)),
+            Some(Duration::from_secs(300))
+        );
+        let configured = |n| idle_limit(1, false, Some(&json!({"terminalIdleMinutes": n})));
+        assert_eq!(configured(json!(null)), None);
+        assert_eq!(configured(json!(1)), Some(Duration::from_secs(180)));
+        assert_eq!(configured(json!(10)), Some(Duration::from_secs(600)));
+    }
 }

@@ -114,4 +114,5 @@ bundled version offline. Choose **Update CLI** when a newer copy is available.
 | `owlr.charactersPerSecond` | `"auto"` | Adaptive typing or a manual speed of 1–500 characters per second. Existing numbers keep manual mode. |
 | `owlr.maxSecondsPerEdit` | `null` | Maximum active playback time per edit. Defaults to 16 seconds in Auto and 6 in Manual. Long or queued edits speed up. |
 | `owlr.agentTerminals` | `3` | Terminal tabs each agent can use at once. Further commands wait in line. |
+| `owlr.terminalIdleMinutes` | `5` | Close unused extra tabs after this many minutes (minimum 3), or sooner when all known sessions using the tab end. Active processes, unfinished PowerShell jobs or an inconclusive check postpone closure by another interval. The first tab and tabs used manually stay open. Use `null` to disable automatic closure and preserve all shell state. |
 | `owlr.structureSnapshots` | `true` | After each prompt, show what it changed in the project structure. |

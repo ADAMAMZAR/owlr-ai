@@ -71,6 +71,11 @@ fn cmd_reuses_state_and_returns_full_output_without_rtk() {
     let system = PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32");
     let mut host = Host::start("cmd", &system.join("cmd.exe"));
     assert!(host.run("set OWLR_EXAMPLE=retained").status.success());
+    assert!(
+        host.run(r#"if exist "%OWLR_SESSION_DIR%\waiter" exit /b 1"#)
+            .status
+            .success()
+    );
     fs::write(host.root.join("cargo.cmd"), "@echo off\r\necho output %OWLR_EXAMPLE%\r\necho test result: ok. 1 passed; 0 failed\r\nexit /b 7\r\n").unwrap();
     let result = host.run("cargo test");
     assert_eq!(result.status.code(), Some(7));
@@ -89,7 +94,26 @@ fn powershell_reuses_variables_and_reports_native_status() {
         "powershell",
         &system.join("WindowsPowerShell/v1.0/powershell.exe"),
     );
-    assert!(host.run("$example = 'caffè'").status.success());
+    let initial = host.run(
+        "if ($env:OWLR_EXTRA_TAB -or $owlrWaitHandles -isnot [Threading.WaitHandle[]] \
+            -or $owlrWaitHandles.Length -ne 2) { throw 'unexpected probe' }\n\
+         $example = 'caffè'\n\
+         function Get-Example { $example }\n\
+         $start = $PWD.Path\n\
+         Set-Location .. -ErrorAction Stop\n\
+         $moved = $PWD.Path\n\
+         if ($moved -eq $start) { throw 'directory did not change' }\n\
+         [Console]::Write($PID)",
+    );
+    assert!(initial.status.success(), "{initial:?}");
+    let resumed = host.run(
+        "if ((Get-Example) -ne 'caffè') { throw 'lost function or variable' }\n\
+         if ($PWD.Path -ne $moved) { throw 'lost working directory' }\n\
+         [Console]::Write($PID)",
+    );
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert!(!initial.stdout.is_empty());
+    assert_eq!(resumed.stdout, initial.stdout, "PowerShell process changed");
     let result = host.run("[Console]::Write($example); cmd.exe /d /c exit 7");
     assert_eq!(result.status.code(), Some(7));
     assert_eq!(result.stdout, "caffè".as_bytes());

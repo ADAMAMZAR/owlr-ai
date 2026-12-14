@@ -45,10 +45,10 @@ impl Imports {
         let mut imports = Self::default();
         for (file, text) in project.code_files() {
             for specifier in scan::import_specifiers(text) {
-                if let Some(target) = project.resolve(file, &specifier) {
+                if let Some(target) = project.resolve(file, specifier) {
                     imports.forward.entry(file.clone()).or_default().insert(target.clone());
                     imports.reverse.entry(target).or_default().insert(file.clone());
-                } else if let Some(package) = scan::package_name(&specifier) {
+                } else if let Some(package) = scan::package_name(specifier) {
                     imports.external.entry(file.clone()).or_default().insert(package);
                 }
             }
@@ -78,16 +78,16 @@ pub fn build(root: &Path) -> Result<Model, String> {
 
     // Routes: the graph tool's index for files it saw as they are now, owlr's
     // scanners for the rest and for whatever the index does not model.
-    let index = codegraph::load(root, &project)?;
     let mut routes = Vec::new();
     let mut indexed_files = BTreeSet::new();
-    if let Some(index) = &index {
+    if let Some(index) = codegraph::load(root, &project)? {
         model.sources.insert("codegraph".to_string());
-        model.stale = index.stale.iter().cloned().collect();
+        model.stale = index.stale.into_iter().collect();
         indexed_files.extend(index.routes.iter().map(|r| r.file.clone()));
-        routes.extend(index.routes.iter().cloned());
+        routes = index.routes;
     }
     for (file, text) in project.code_files() {
+        model.client_calls.extend(routes::client_calls(file, text));
         if indexed_files.contains(file) {
             continue;
         }
@@ -98,12 +98,8 @@ pub fn build(root: &Path) -> Result<Model, String> {
         routes.extend(found);
     }
     routes.sort();
-    routes.dedup_by(|a, b| a.key() == b.key());
+    routes.dedup_by(|a, b| a.method == b.method && a.path == b.path);
     model.routes = routes;
-
-    for (file, text) in project.code_files() {
-        model.client_calls.extend(routes::client_calls(file, text));
-    }
     routes::resolve_calls(&mut model.client_calls, &model.routes);
 
     let site = pages::pages(&project);
@@ -126,7 +122,7 @@ fn database(project: &Project, model: &mut Model) {
         }
     }
     let mut replay = sql::Replay::default();
-    for (file, text) in project.texts.iter().filter(|(f, _)| f.ends_with(".sql") && sql::is_schema_file(f)) {
+    for (file, text) in project.texts.iter().filter(|(f, _)| f.ends_with(".sql")) {
         replay.apply(file, text);
     }
     if !replay.tables.is_empty() || !replay.renames.is_empty() {

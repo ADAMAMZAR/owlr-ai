@@ -5,6 +5,26 @@ const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { once, EventEmitter } = require("node:events");
 const { watchVsCodeSetting, watchSetting } = require("../out/watch");
+const { watchPath } = require("../out/watch-path");
+
+test("native watchers follow a missing directory and atomic replacements", async t => {
+    const root = mkdtempSync(path.join(tmpdir(), "owlr-config-"));
+    const dir = path.join(root, "agent", "config"), file = path.join(dir, "hooks.json");
+    const events = new EventEmitter();
+    const sub = watchPath(file, () => events.emit("change"));
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 5000);
+    t.after(() => { clearTimeout(deadline); sub.dispose(); rmSync(root, { recursive: true, force: true }); });
+    const next = () => once(events, "change", { signal: controller.signal });
+    const created = next();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, "first");
+    await created;
+    const replaced = next();
+    writeFileSync(file + ".tmp", "second");
+    require("node:fs").renameSync(file + ".tmp", file);
+    await replaced;
+});
 
 test("the panel observes terminal watch independently from editor watch", async t => {
     const home = mkdtempSync(path.join(tmpdir(), "owlr-terminal-watch-"));

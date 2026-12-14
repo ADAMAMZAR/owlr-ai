@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { Replay } from "./replay";
+import { countNewlines } from "./patch";
 import { closingTime, PlaybackClock, TypingSpeed, Waiting } from "./playback-clock";
 import type { Provider } from "./follow";
 import type { LiveEdit } from "./live";
@@ -190,11 +191,13 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
         const text = replay.text;
         // The model uses LF offsets even in a Windows editor using CRLF.
         const at = (offset: number) => {
-            const left = text.slice(0, offset);
-            const line = left.split("\n").length - 1;
-            return editor.document.validatePosition(new vscode.Position(line, left.length - left.lastIndexOf("\n") - 1));
+            const end = Math.min(offset, text.length);
+            const line = countNewlines(text, end);
+            const column = end > 0 ? end - text.lastIndexOf("\n", end - 1) - 1 : 0;
+            return editor.document.validatePosition(new vscode.Position(line, column));
         };
         let caret = replay.cursor;
+        let pos: vscode.Position;
         const selected: vscode.Range[] = [];
         if (replay.selection) {
             const { start, end } = replay.selection;
@@ -206,11 +209,11 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
             caret = stops[stops.length - Math.max(1, Math.ceil(grown * stops.length))];
             // At the end of a file without a final newline the block starts with
             // the line break after the last kept line, which stays unselected.
-            const first = at(caret).line + (caret > 0 && text[caret - 1] !== "\n" ? 1 : 0);
+            pos = at(caret);
+            const first = pos.line + (caret > 0 && text[caret - 1] !== "\n" ? 1 : 0);
             const last = at(end - 1).line;
             if (first <= last) selected.push(new vscode.Range(first, 0, last, 0));
-        }
-        const pos = at(caret);
+        } else pos = at(caret);
         const range = new vscode.Range(pos, pos);
         // A tag above the first visible line would be clipped by the editor.
         const below = pos.line === 0 || pos.line === editor.visibleRanges[0]?.start.line;

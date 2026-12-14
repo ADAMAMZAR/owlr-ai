@@ -106,6 +106,8 @@ fn main() -> ExitCode {
         ["_terminal-done", code] => return standalone::done(code),
         #[cfg(windows)]
         ["_terminal-wait"] => return standalone::wait(),
+        #[cfg(windows)]
+        ["_terminal-idle", pid] => return standalone::idle(pid),
         ["run", rest @ ..] => match terminal::run(rest) {
             Ok(code) => std::process::exit(code),
             Err(error) => {

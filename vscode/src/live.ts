@@ -1,4 +1,4 @@
-import type { Lines } from "./patch";
+import { countNewlines, type Lines } from "./patch";
 import type { View } from "./playback";
 
 /** Text arrives in small pieces about 20 times a second, with short gaps.
@@ -7,7 +7,6 @@ const bufferSeconds = 0.25;
 const closingSeconds = 0.12;
 const slowest = 60;
 
-const newlines = (text: string) => text.split("\n").length - 1;
 const indent = (line: string) => line.length - line.trimStart().length;
 
 /** A line that starts like this old one is probably its new version. */
@@ -31,8 +30,9 @@ export class LiveEdit implements View {
     private ended = false;
     /** Pace that shows the last pieces right away once the edit is complete. */
     private closingRate = 0;
-    /** Completed lines, and the old lines they have not replaced yet. */
-    private done = "";
+    /** Keep the unconsumed lines as a suffix of the original text. */
+    private oldIndex = 0;
+    private oldOffset = 0;
     private lineStart = 0;
     private old: string[];
     /** The text below once every occurrence is replaced, and the old line each one starts at. */
@@ -49,7 +49,7 @@ export class LiveEdit implements View {
     private constructor(private before: string, private replaced: string, private after: string, private readonly whole = false) {
         this.base = before + replaced + after;
         this.old = replaced ? replaced.split("\n") : [];
-        this.starts = [newlines(before)];
+        this.starts = [countNewlines(before)];
         this.render();
     }
 
@@ -71,7 +71,7 @@ export class LiveEdit implements View {
             // Go over the lines written so far again, to tell which old ones are left.
             this.replaced = current;
             this.old = current ? current.split("\n") : [];
-            this.done = "";
+            this.oldIndex = this.oldOffset = 0;
             this.lineStart = 0;
             this.completeLines();
         } else if (!this.misplaced) {
@@ -128,12 +128,13 @@ export class LiveEdit implements View {
         this.closingRate = left / Math.max(closingSeconds, Math.min(left / 2000, 1));
     }
     private place() {
-        this.starts = [newlines(this.before)];
+        this.starts = [countNewlines(this.before)];
         if (!this.all) return;
         const parts = this.after.split(this.replaced);
         this.rest = parts.join(this.received);
         let line = this.starts[0];
-        for (const part of parts.slice(0, -1)) this.starts.push(line += newlines(this.replaced) + newlines(part));
+        const height = countNewlines(this.replaced);
+        for (let i = 0; i < parts.length - 1; i++) this.starts.push(line += height + countNewlines(parts[i]));
     }
     /** The whole file once this edit is applied, known when all of it has arrived. */
     get result() {
@@ -199,23 +200,25 @@ export class LiveEdit implements View {
     private completeLines() {
         for (let end; (end = this.received.indexOf("\n", this.lineStart)) >= 0 && end < this.shown; this.lineStart = end + 1) {
             const line = this.received.slice(this.lineStart, end);
-            this.done += line + "\n";
             // Braces and blank lines repeat: they only match where the cursor is.
-            const same = line.trim().length < 3 ? (this.old[0] === line ? 0 : -1) : this.old.indexOf(line);
-            if (same >= 0) this.old = this.old.slice(same + 1);
-            else if (this.old.length && rewrites(this.old[0], line)) this.old = this.old.slice(1);
+            const first = this.old[this.oldIndex];
+            let same = line.trim().length < 3 ? (first === line ? this.oldIndex : -1) : this.old.indexOf(line, this.oldIndex);
+            if (same < 0 && first !== undefined && rewrites(first, line)) same = this.oldIndex;
+            while (this.oldIndex <= same) this.oldOffset += this.old[this.oldIndex++].length + 1;
         }
     }
 
     private render() {
         const line = this.received.slice(this.lineStart, this.shown);
-        const [first, ...rest] = this.old;
-        const typed = first === undefined ? [line]
-            : first.startsWith(line) ? this.old
-                : rewrites(first, line) ? [line, ...rest] : [line, ...this.old];
-        const start = this.before + this.done;
-        this.text = start + typed.join("\n") + this.after;
-        this.cursor = start.length + line.length;
+        const first = this.old[this.oldIndex];
+        let tail = "";
+        if (first !== undefined) {
+            if (first.startsWith(line)) tail = this.replaced.slice(this.oldOffset + line.length);
+            else if (rewrites(first, line)) tail = this.replaced.slice(this.oldOffset + first.length);
+            else tail = "\n" + this.replaced.slice(this.oldOffset);
+        }
+        this.text = this.before + this.received.slice(0, this.shown) + tail + this.after;
+        this.cursor = this.before.length + this.shown;
     }
 }
 
@@ -255,7 +258,9 @@ export class LiveEdits {
     start(id: string, live: Live) {
         const key = writerKey(live);
         this.pending.set(id, live);
-        this.written.set(key, [...this.written.get(key) ?? [], { edit: live.edit }]);
+        const edits = this.written.get(key);
+        if (edits) edits.push({ edit: live.edit });
+        else this.written.set(key, [{ edit: live.edit }]);
     }
     /** The file with the edits this conversation has written and not applied yet. */
     text(writer: Writer) { return this.written.get(writerKey(writer))?.at(-1)?.edit.result; }

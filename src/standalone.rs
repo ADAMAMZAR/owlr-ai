@@ -11,4 +11,4 @@ pub fn submit(_: &Path, _: Agent, _: Option<&str>, _: &str) -> io::Result<(Reade
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::{done, host, shell, submit, wait};
+pub(crate) use windows::{done, host, idle, shell, submit, wait};

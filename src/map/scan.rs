@@ -19,7 +19,6 @@ const SKIP_DIRS: &[&str] = &[
     "__pycache__",
 ];
 const CODE_EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
-const TEXT_EXTENSIONS: &[&str] = &["prisma", "sql", "json"];
 const MAX_TEXT: u64 = 1 << 20;
 
 /// Packages whose import means "this module talks to the database".
@@ -40,7 +39,7 @@ pub const DATABASE_CLIENTS: &[&str] = &[
 pub struct Project {
     /// Every file, relative to the root, with `/` separators, sorted.
     pub files: BTreeSet<String>,
-    /// Contents of code, schema and manifest files up to 1 MiB.
+    /// Contents of code and schema files up to 1 MiB.
     pub texts: BTreeMap<String, String>,
     pub packages: Vec<Package>,
 }
@@ -50,17 +49,12 @@ pub struct Package {
     pub name: String,
     /// Folder relative to the root, empty for the root itself.
     pub dir: String,
-    pub manifest: String,
+    pub next: bool,
 }
 
 impl Package {
-    pub fn depends_on(&self, dependency: &str) -> bool {
-        self.manifest.contains(&format!("\"{dependency}\""))
-    }
-
-    /// `dir/` or an empty prefix for the root package.
-    pub fn prefix(&self) -> String {
-        if self.dir.is_empty() { String::new() } else { format!("{}/", self.dir) }
+    pub fn relative<'a>(&self, file: &'a str) -> Option<&'a str> {
+        if self.dir.is_empty() { Some(file) } else { file.strip_prefix(&self.dir)?.strip_prefix('/') }
     }
 }
 
@@ -69,30 +63,26 @@ impl Project {
         let mut files = BTreeSet::new();
         walk(root, "", &mut files)?;
         let mut texts = BTreeMap::new();
+        let mut packages = Vec::new();
         for file in &files {
-            if !(is_code(file) || has_extension(file, TEXT_EXTENSIONS)) {
+            let manifest = file == "package.json" || file.ends_with("/package.json");
+            let schema = file.ends_with(".prisma") || (file.ends_with(".sql") && super::sql::is_schema_file(file));
+            if !(manifest || schema || is_code(file)) {
                 continue;
             }
             let path = root.join(file);
-            if fs::metadata(&path)?.len() > MAX_TEXT {
-                continue;
-            }
-            if let Ok(text) = fs::read_to_string(&path) {
+            let text = if fs::metadata(&path)?.len() <= MAX_TEXT { fs::read_to_string(path).ok() } else { None };
+            if manifest {
+                let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir);
+                packages.push(Package {
+                    name: dir.rsplit('/').next().unwrap_or_default().to_string(),
+                    dir: dir.to_string(),
+                    next: text.is_some_and(|s| s.contains("\"next\"")),
+                });
+            } else if let Some(text) = text {
                 texts.insert(file.clone(), text);
             }
         }
-        let mut packages: Vec<Package> = files
-            .iter()
-            .filter(|file| *file == "package.json" || file.ends_with("/package.json"))
-            .map(|file| {
-                let dir = file.strip_suffix("package.json").unwrap().trim_end_matches('/');
-                Package {
-                    name: dir.rsplit('/').next().unwrap_or_default().to_string(),
-                    dir: dir.to_string(),
-                    manifest: texts.get(file).cloned().unwrap_or_default(),
-                }
-            })
-            .collect();
         // A root manifest next to nested packages describes a workspace, not code.
         if packages.len() > 1 {
             packages.retain(|package| !package.dir.is_empty());
@@ -105,7 +95,7 @@ impl Project {
     pub fn package_of(&self, file: &str) -> Option<&Package> {
         self.packages
             .iter()
-            .find(|package| package.dir.is_empty() || file.starts_with(&package.prefix()))
+            .find(|package| package.relative(file).is_some())
     }
 
     /// The architectural unit a file belongs to: its package name followed by
@@ -119,13 +109,9 @@ impl Project {
             }
             _ => ("", file),
         };
-        let mut folders: Vec<&str> = rest.split('/').collect();
-        folders.pop();
-        if folders.first() == Some(&"src") {
-            folders.remove(0);
-        }
-        match (folders.first(), name.is_empty()) {
-            (Some(folder), true) => (*folder).to_string(),
+        let rest = rest.strip_prefix("src/").unwrap_or(rest);
+        match (rest.split_once('/').map(|(folder, _)| folder), name.is_empty()) {
+            (Some(folder), true) => folder.to_string(),
             (Some(folder), false) => format!("{name}/{folder}"),
             (None, true) => "(root)".to_string(),
             (None, false) => name.to_string(),
@@ -188,7 +174,7 @@ pub fn is_code(file: &str) -> bool {
 
 /// Module specifiers of `import … from '…'`, `import '…'`, `export … from '…'`,
 /// `import('…')` and `require('…')`.
-pub fn import_specifiers(text: &str) -> Vec<String> {
+pub fn import_specifiers(text: &str) -> Vec<&str> {
     let mut specifiers = Vec::new();
     for (index, quote) in text.char_indices() {
         if quote != '\'' && quote != '"' {
@@ -205,7 +191,7 @@ pub fn import_specifiers(text: &str) -> Vec<String> {
         if let Some(end) = text[index + 1..].find(quote) {
             let specifier = &text[index + 1..index + 1 + end];
             if !specifier.contains('\n') {
-                specifiers.push(specifier.to_string());
+                specifiers.push(specifier);
             }
         }
     }
@@ -235,11 +221,6 @@ pub fn is_identifier(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// One-based line number of a byte offset.
-pub fn line_of(text: &str, offset: usize) -> usize {
-    text[..offset].matches('\n').count() + 1
-}
-
 /// Reads a string literal starting at `text[start]` (`'`, `"` or a backtick)
 /// and returns its contents and the offset after the closing quote.
 pub fn string_at(text: &str, start: usize) -> Option<(&str, usize)> {
@@ -254,20 +235,19 @@ pub fn string_at(text: &str, start: usize) -> Option<(&str, usize)> {
 /// Splits a URL path into segments, treating `:id`, `[id]`, `[...all]` and
 /// `*` as parameters.
 pub fn path_matches(pattern: &str, path: &str) -> bool {
-    let pattern: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
-    let path: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    let is_param = |s: &str| s.starts_with(':') || s.starts_with('[') || s == "*";
-    if let Some(last) = pattern.last()
-        && (last.starts_with("[...") || last.starts_with("[[..."))
-    {
-        return path.len() >= pattern.len() - 1
-            && pattern[..pattern.len() - 1]
-                .iter()
-                .zip(&path)
-                .all(|(a, b)| a == b || is_param(a) || *b == "*");
+    let mut segments = pattern.split('/').filter(|s| !s.is_empty());
+    let mut actual = path.split('/').filter(|s| !s.is_empty());
+    let catch_all = segments.clone().next_back().is_some_and(|s| s.starts_with("[...") || s.starts_with("[[..."));
+    if catch_all {
+        segments.next_back();
     }
-    pattern.len() == path.len()
-        && pattern.iter().zip(&path).all(|(a, b)| a == b || is_param(a) || (*b == "*" && is_param(a)))
+    for expected in segments {
+        let Some(value) = actual.next() else { return false };
+        if expected != value && expected != "*" && !expected.starts_with([':', '[']) && !(catch_all && value == "*") {
+            return false;
+        }
+    }
+    catch_all || actual.next().is_none()
 }
 
 /// Normalizes a link or request target written in code: keeps the path,
@@ -297,8 +277,8 @@ pub fn normalize_target(raw: &str) -> Option<String> {
         rest = rest[start..].find('}').map_or("", |end| &rest[start + end + 1..]);
     }
     path.push_str(rest);
-    let trimmed = path.trim_end_matches('/');
-    Some(if trimmed.is_empty() { "/".to_string() } else { trimmed.to_string() })
+    path.truncate(path.trim_end_matches('/').len().max(1));
+    Some(path)
 }
 
 #[cfg(test)]
@@ -336,5 +316,10 @@ mod tests {
         assert!(!path_matches("/products", "/products/*"));
         assert!(!path_matches("/cart/items", "/cart/*"));
         assert!(path_matches("/docs/[...slug]", "/docs/a/b"));
+        assert!(path_matches("//docs/[[...slug]]/", "/docs"));
+        assert!(path_matches("/docs/[...slug]", "/*/intro"));
+        assert!(!path_matches("/docs/[...slug]", "/"));
+        assert!(!path_matches("/docs/[...slug]/end", "/docs/x/y/end"));
+        assert!(path_matches("/", "///"));
     }
 }

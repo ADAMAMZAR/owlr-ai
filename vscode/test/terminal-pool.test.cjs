@@ -7,7 +7,8 @@ function tabs() {
     const created = [];
     const finish = new Map();
     const create = (index, wake) => {
-        const tab = { index, wake, claimed: false, typing: false, ran: [], disposed: false,
+        const tab = { index, wake, claimed: false, typing: false, ran: [], ended: [], disposed: false,
+            endSession(id) { this.ended.push(id); },
             get idle() { return !this.claimed && !this.typing; },
             run(command, reply) {
                 this.claimed = true;
@@ -29,6 +30,22 @@ function recorder() {
     const replies = [];
     return { replies, reply: command => async message => { replies.push([command, message]); } };
 }
+
+test("the end of a queued session follows its job to the tab that actually runs it", async () => {
+    const { created, create, done } = tabs();
+    const pool = new TerminalPool(create, () => 2);
+    const reply = async () => {};
+    void pool.run("one", reply, "a");
+    void pool.run("two", reply, "b");
+    await pool.run("three", reply, "c");
+    pool.endSession("c");
+    await done("two");
+    assert.deepEqual(created[1].ran, ["two", "three"]);
+    assert.deepEqual(created[1].ended, ["c", "c"]);
+    await done("three");
+    await done("one");
+    pool.dispose();
+});
 
 test("commands share the first idle tab and queue beyond the limit", async () => {
     let limit = 2;

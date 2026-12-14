@@ -50,12 +50,30 @@ impl Agent {
             _ => Self::Generic,
         }
     }
+
+    pub(crate) fn session_ids(self) -> (Option<String>, Option<String>) {
+        match self {
+            Self::Codex => {
+                let thread = env::var("CODEX_THREAD_ID").ok();
+                match env::var("CODEX_SESSION_ID") {
+                    Ok(session) => (Some(session), thread),
+                    Err(_) => (thread, None), // Older clients expose only the thread.
+                }
+            }
+            Self::ClaudeCode => (env::var("CLAUDE_CODE_SESSION_ID").ok(), None),
+            Self::Generic => (env::var("OWLR_SESSION_ID").ok(), None),
+        }
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum RunRequest {
-    Named { agent: Agent, command: String },
+    Named {
+        agent: Agent,
+        command: String,
+        session_id: Option<String>,
+    },
     Legacy(String),
 }
 
@@ -67,9 +85,13 @@ impl Bridge {
         mut stream: TcpStream,
         editor: &mut impl Write,
     ) -> io::Result<()> {
-        let (agent, command) = match serde_json::from_slice(frame) {
-            Ok(RunRequest::Named { agent, command }) => (agent, command),
-            Ok(RunRequest::Legacy(command)) => (Agent::Generic, command),
+        let (agent, command, session_id) = match serde_json::from_slice(frame) {
+            Ok(RunRequest::Named {
+                agent,
+                command,
+                session_id,
+            }) => (agent, command, session_id),
+            Ok(RunRequest::Legacy(command)) => (Agent::Generic, command, None),
             Err(_) => return write_line(&mut stream, &json!({"error":"Invalid terminal request"})),
         };
         if command.trim().is_empty() || command.len() > 65536 || command.contains('\0') {
@@ -83,10 +105,11 @@ impl Bridge {
         }
         jobs.insert(id, stream);
         editor.write_all(PREFIX)?;
-        write_line(
-            editor,
-            &json!({"request":id,"command":command,"agent":agent}),
-        )
+        let mut job = json!({"request":id,"command":command,"agent":agent});
+        if let Some(session) = session_id.filter(|s| !s.is_empty() && s.len() <= 256) {
+            job["session_id"] = Value::String(session);
+        }
+        write_line(editor, &job)
     }
 
     // Called only for messages arriving from the extension's private stdin pipe.
@@ -234,7 +257,13 @@ pub(crate) fn submit(
 ) -> io::Result<(Reader, Value)> {
     stream.set_read_timeout(Some(START_TIMEOUT))?;
     stream.write_all(PREFIX)?;
-    write_line(&mut stream, &json!({"command":command,"agent":agent}))?;
+    let mut job = json!({"command":command,"agent":agent});
+    if agent != Agent::Generic
+        && let (Some(session), _) = agent.session_ids()
+    {
+        job["session_id"] = Value::String(session);
+    }
+    write_line(&mut stream, &job)?;
     stream.shutdown(Shutdown::Write)?;
     let mut reader = BufReader::new(stream);
     let reply = next_reply(&mut reader)?;

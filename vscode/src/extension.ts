@@ -10,6 +10,7 @@ import { isCodexSource } from "./codex-replays";
 import { ReplayQueue } from "./replay-queue";
 import { CodexTurns } from "./codex-turns";
 import { CodexDraft, draftResult } from "./codex-live";
+import { RecentCache } from "./cache";
 import { ClaudeTurns } from "./claude-turns";
 import { Live, LiveEdit, LiveEdits } from "./live";
 import { Playback } from "./playback";
@@ -112,7 +113,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         structures.get(root)?.tracker.edit(group, groups.structureBefore(group));
         MapPanel.current?.activity(root, file, agent);
     }
-    const snapshotCache = new Map<string, MapModel>();
+    const snapshotCache = new RecentCache<MapModel>(32, 16 << 20);
     function snapshotDir(root: string) {
         const storage = context.storageUri?.fsPath;
         return storage && path.join(storage, "structure", createHash("sha256").update(root).digest("hex").slice(0, 16));
@@ -120,9 +121,9 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
     async function readSnapshot(dir: string, id: string) {
         const cached = snapshotCache.get(id);
         if (cached) return cached;
-        const model = JSON.parse(await readFile(path.join(dir, id + ".json"), "utf8")) as MapModel;
-        if (snapshotCache.size > 32) snapshotCache.clear();
-        snapshotCache.set(id, model);
+        const text = await readFile(path.join(dir, id + ".json"), "utf8");
+        const model = JSON.parse(text) as MapModel;
+        snapshotCache.set(id, model, Buffer.byteLength(text));
         return model;
     }
     const mapSource: MapSource = {
@@ -259,11 +260,11 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
     }
 
     /** Patches that failed or were replaced. One of their frames can still arrive late. */
-    const endedDrafts = new Set<string>();
+    const endedDrafts = new RecentCache<true>(4096);
     function endDrafts(match: (draft: CodexDraft) => boolean) {
         for (const [file, { draft }] of drafts) {
             if (!match(draft)) continue;
-            if (draft.item) endedDrafts.add(draft.thread + "/" + draft.item);
+            if (draft.item) endedDrafts.set(draft.thread + "/" + draft.item, true);
             removeDraft(file);
         }
     }
@@ -275,7 +276,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             if (item) endDrafts(draft => draft.thread === thread && draft.item === item);
             return;
         }
-        const ended = () => !!item && endedDrafts.has(thread + "/" + item);
+        const ended = () => !!item && endedDrafts.get(thread + "/" + item);
         if (!playback.auto || !origin.session || !thread || typeof thread !== "string" || typeof diff !== "string"
             || typeof added !== "boolean" || typeof event.path !== "string" || !path.isAbsolute(event.path)) return;
         const received = generation;
@@ -682,18 +683,18 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         let frames = Promise.resolve();
         reader.on("line", (frame: string) => {
             if (frame.startsWith("TERM ") && !stopped) {
-                const { request, command, agent } = JSON.parse(frame.slice(5));
+                const { request, command, agent, session_id } = JSON.parse(frame.slice(5));
                 const owner: TerminalAgent = agent === "codex" || agent === "claude-code" ? agent : "generic";
                 let terminal = terminals.get(owner);
                 if (!terminal) {
-                    terminal = new TerminalPool((index, wake) => new AgentTerminal(root, owner, index, wake),
+                    terminal = new TerminalPool((index, wake) => new AgentTerminal(root, owner, index, wake, exe),
                         () => vscode.workspace.getConfiguration("owlr").get<number>("agentTerminals", 3));
                     terminals.set(owner, terminal);
                 }
                 void terminal.run(command, message => new Promise<void>((resolve, reject) => {
                     child.stdin.write(JSON.stringify({ terminal: request, ...message }) + "\n",
                         error => error ? reject(error) : resolve());
-                })).catch(error => log.warn(String(error)));
+                }), typeof session_id === "string" ? session_id : undefined).catch(error => log.warn(String(error)));
                 return;
             }
             if (frame === '{"ready":true}') { starting.delete(key); ready.add(key); updateStatus(); return; }
@@ -719,6 +720,9 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 const details = { kind: text(event.agent_type) ?? origin.kind, title: text(event.agent_title) ?? origin.title, file: eventFile(event) };
                 if (event.kind === "lifecycle") {
                     if (!agent || !origin.session) return;
+                    if (event.phase === "sessionEnd" && !origin.subagent && (agent === "codex" || agent === "claude-code")) {
+                        terminals.get(agent)?.endSession(origin.session);
+                    }
                     if (agent === "codex" && ["sessionEnd", "turnEnd", "subagentStop"].includes(event.phase)) {
                         for (const [file, { draft }] of drafts) {
                             if (draft.thread === (origin.subagent ?? origin.session)) removeDraft(file);

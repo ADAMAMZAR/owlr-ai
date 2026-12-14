@@ -1,3 +1,5 @@
+param([switch]$ForVsix)
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $target = Join-Path $root 'target'
@@ -12,7 +14,16 @@ if ($LASTEXITCODE -ne 0) { throw 'CLI build failed.' }
 $exe = Join-Path $target "$triple/release/owlr.exe"
 $version = (& $exe --version) -replace '^owlr ', ''
 if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Cannot determine CLI version.' }
-$installer = Join-Path $target "OWLR-Setup-$version-windows-x64.exe"
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ /reference:System.Windows.Forms.dll "/resource:$exe,owlr.exe" "/out:$installer" (Join-Path $PSScriptRoot 'WindowsSetup.cs')
+if ($ForVsix) {
+    # The VSIX already ships owlr.exe. Pin that exact payload in the setup helper.
+    $installer = Join-Path $target "$triple/release/owlr-setup.exe"
+    $hash = "$exe.sha256"
+    [IO.File]::WriteAllText($hash, (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash)
+    $resource = "$hash,owlr.sha256"
+} else {
+    $installer = Join-Path $target "OWLR-Setup-$version-windows-x64.exe"
+    $resource = "$exe,owlr.exe"
+}
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ /reference:System.Windows.Forms.dll "/resource:$resource" "/out:$installer" (Join-Path $PSScriptRoot 'WindowsSetup.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Installer build failed.' }
 Write-Output $installer

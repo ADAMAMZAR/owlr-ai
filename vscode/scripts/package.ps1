@@ -27,8 +27,7 @@ Push-Location $extension
 $originalBuild = $env:OWLR_BUILD
 try {
     if (-not $originalBuild) { $env:OWLR_BUILD = 'test' }
-    # The installer script builds the release CLI and wraps it; its last output line is the installer path.
-    $installer = & (Join-Path $root 'installer/build-windows.ps1') | Select-Object -Last 1
+    $installer = & (Join-Path $root 'installer/build-windows.ps1') -ForVsix | Select-Object -Last 1
     New-Item -ItemType Directory $bin | Out-Null
     Copy-Item $installer (Join-Path $bin 'owlr-setup.exe')
     Copy-Item (Join-Path $root 'target/x86_64-pc-windows-msvc/release/owlr.exe') (Join-Path $bin 'owlr.exe')

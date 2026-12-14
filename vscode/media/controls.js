@@ -340,6 +340,7 @@
     }
     setTimeout(blink, 1800);
 
-    // Catch installs outside the terminal while the panel stays visible.
-    setInterval(() => { if (!document.hidden) vscode.postMessage({ action: "discover" }); }, 3000);
+    // Focus, terminal commands and opening the panel trigger immediate discovery.
+    // Keep a slow fallback for an external install while this window stays focused.
+    setInterval(() => { if (!document.hidden) vscode.postMessage({ action: "discover" }); }, 60000);
 })();

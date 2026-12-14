@@ -1,6 +1,11 @@
 name: Test Owlr AI
 description: Run the CLI and VS Code extension suites for pull requests and releases.
 
+inputs:
+  package-only:
+    description: Prepare an additional cross-build on an already tested host OS.
+    default: 'false'
+
 runs:
   using: composite
   steps:
@@ -13,6 +18,7 @@ runs:
       run: rustup default stable
 
     - name: Test CLI
+      if: inputs.package-only != 'true'
       shell: bash
       run: cargo test --locked
 
@@ -22,6 +28,7 @@ runs:
       run: npm ci
 
     - name: Test extension
+      if: inputs.package-only != 'true'
       shell: bash
       working-directory: vscode
       run: npm test

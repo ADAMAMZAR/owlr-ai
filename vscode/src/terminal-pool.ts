@@ -4,11 +4,12 @@ export type Send = (message: Reply) => Promise<void>;
 /** One terminal tab. `run` claims the tab before its first await. */
 export interface Slot {
     readonly idle: boolean;
-    run(command: string, reply: Send): Promise<void>;
+    run(command: string, reply: Send, session?: string): Promise<void>;
+    endSession(session: string): void;
     dispose(): void;
 }
 
-type Job = { command: string; reply: Send };
+type Job = { command: string; reply: Send; session?: string; ended?: boolean };
 const MAX_QUEUED = 32;
 
 /**
@@ -24,13 +25,18 @@ export class TerminalPool {
     /** `create` receives the tab index and a callback for when the user frees a tab. */
     constructor(private readonly create: (index: number, wake: () => void) => Slot, private readonly limit: () => number) {}
 
-    async run(command: string, reply: Send) {
+    async run(command: string, reply: Send, session?: string) {
         if (this.disposed) { await reply({ error: "Agent terminal closed" }); return; }
         const slot = this.waiting.length ? undefined : this.take();
-        if (slot) return this.start(slot, { command, reply });
+        if (slot) return this.start(slot, { command, reply, session });
         if (this.waiting.length >= MAX_QUEUED) { await reply({ error: "Too many queued terminal commands" }); return; }
-        this.waiting.push({ command, reply });
+        this.waiting.push({ command, reply, session });
         await reply({ queued: this.waiting.length });
+    }
+
+    endSession(session: string) {
+        for (const job of this.waiting) if (job.session === session) job.ended = true;
+        for (const slot of this.slots) slot.endSession(session);
     }
 
     private take(): Slot | undefined {
@@ -45,7 +51,11 @@ export class TerminalPool {
     }
 
     private async start(slot: Slot, job: Job) {
-        try { await slot.run(job.command, job.reply); }
+        try {
+            const running = slot.run(job.command, job.reply, job.session);
+            if (job.ended && job.session) slot.endSession(job.session);
+            await running;
+        }
         finally { this.next(); }
     }
 

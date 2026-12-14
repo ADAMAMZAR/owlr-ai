@@ -87,17 +87,7 @@ pub fn run(read: bool, argument: &str, args: &[&str]) -> io::Result<()> {
             Some(_) => Agent::Generic,
             None => Agent::detect(None),
         };
-        let (session_id, thread_id) = match agent {
-            Agent::Codex => {
-                let thread = env::var("CODEX_THREAD_ID").ok();
-                match env::var("CODEX_SESSION_ID") {
-                    Ok(session) => (Some(session), thread),
-                    Err(_) => (thread, None), // Older clients expose only the thread.
-                }
-            }
-            Agent::ClaudeCode => (env::var("CLAUDE_CODE_SESSION_ID").ok(), None),
-            Agent::Generic => (env::var("OWLR_SESSION_ID").ok(), None),
-        };
+        let (session_id, thread_id) = agent.session_ids();
         // A Claude Code subagent runs with its parent's session id.
         let verb = if read { "read" } else { "preview" };
         let subagent = match (agent, &session_id) {
