@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.26 - 2026-12-15
+
 ### Changed
 
 - Idle extra agent terminals close after 5 minutes, or sooner in VS Code when
@@ -13,8 +15,8 @@
   files for changes and limits the memory used by cached project maps.
 - Live previews reuse the unchanged lines of large files. Project maps skip
   unrelated JSON and SQL content and use less memory when matching routes.
-- Smaller bundled CLI builds. The Windows extension now ships one copy of
-  the CLI, shared with its installer.
+- Bundled builds of Owlr CLI 0.1.5 are smaller. The Windows extension now
+  ships one copy of the CLI, shared with its installer.
 
 ## 0.1.25 - 2026-12-14
 
