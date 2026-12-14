@@ -16,13 +16,20 @@ function session(t, initial = "") {
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const file = path.join(dir, "session.jsonl");
     fs.writeFileSync(file, initial);
+    const turns = new ClaudeTurns();
     let now = 0;
     return {
-        file, append: text => fs.appendFileSync(file, text),
-        // One check starts a read without waiting for it, the next reports it.
+        file, turns, append: text => fs.appendFileSync(file, text),
         async ended(turn) {
+            // Wait for this read to settle before checking either outcome.
+            // Keep the simulated clock still so a second read cannot start.
             turn.finished(now += 200);
-            await new Promise(resolve => setTimeout(resolve, 20));
+            const transcript = turns.recent.get(file);
+            const deadline = Date.now() + 5000;
+            while (transcript.checking) {
+                assert.ok(Date.now() < deadline, "timed out reading the Claude transcript");
+                await new Promise(resolve => setTimeout(resolve, 5));
+            }
             return turn.finished(now + 1);
         }
     };
@@ -42,7 +49,7 @@ test("only a final response or a real interruption ends a Claude turn", () => {
 
 test("an edit ends with its own turn, not with an earlier or a later one", async t => {
     const s = session(t, assistant("end_turn"));
-    const turns = new ClaudeTurns();
+    const { turns } = s;
     const first = turns.edit(s.file);
     assert.equal(await s.ended(first), false, "the previous turn had already ended");
     s.append(toolResult("ok") + assistant("tool_use"));
@@ -61,7 +68,7 @@ test("an edit ends with its own turn, not with an earlier or a later one", async
 
 test("turns read together keep their own ends, across partial rows and long tool results", async t => {
     const s = session(t);
-    const turns = new ClaudeTurns();
+    const { turns } = s;
     const first = turns.edit(s.file);
     s.append(assistant("end_turn"));
     const second = turns.edit(s.file);
@@ -76,7 +83,7 @@ test("turns read together keep their own ends, across partial rows and long tool
 
 test("a missing transcript leaves the replay running", async t => {
     const s = session(t);
-    const turns = new ClaudeTurns();
+    const { turns } = s;
     for (const invalid of [undefined, "session.jsonl", path.join(path.dirname(s.file), "other.jsonl"), path.dirname(s.file)]) {
         assert.equal(turns.edit(invalid), undefined);
     }
