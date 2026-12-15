@@ -98,3 +98,82 @@ fn read_reports_only_returned_lines_and_edit_preview_preserves_the_file() {
     fs::remove_file(root.join(name)).unwrap();
     fs::remove_dir(root).unwrap();
 }
+
+#[test]
+fn invalid_line_ranges_fail_without_output_events_or_file_changes() {
+    let exe = env!("CARGO_BIN_EXE_owlr");
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let name = "notes.txt";
+    let original = "first\nsecond\nthird\n";
+    fs::write(root.path().join(name), original).unwrap();
+    let mut listener = Command::new(exe)
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .arg("listen")
+        .current_dir(root.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut frames = BufReader::new(listener.stdout.take().unwrap()).lines();
+    assert_eq!(frames.next().unwrap().unwrap(), r#"{"ready":true}"#);
+
+    let run = |args: &[&str]| {
+        Command::new(exe)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("OWLR_EDITOR", "vscode")
+            .args(args)
+            .env_remove("CLAUDECODE")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("CLAUDE_CODE_ENTRYPOINT")
+            .env("CODEX_SESSION_ID", "test-codex-session")
+            .env("CODEX_THREAD_ID", "invalid-ranges")
+            .current_dir(root.path())
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["watch", "vscode", "on"]).status.success());
+
+    let invalid: [&[&str]; 8] = [
+        &["3", "2"],
+        &["one", "2"],
+        &["2", "two"],
+        &["0", "1"],
+        &["-1", "2"],
+        &["1"],
+        &["1", "2", "3"],
+        &["", ""],
+    ];
+    for command in ["read", "preview"] {
+        for range in invalid {
+            let mut args = vec![command, name];
+            args.extend(range);
+            let output = run(&args);
+            assert!(!output.status.success(), "{args:?} succeeded");
+            assert!(output.stdout.is_empty(), "{args:?} wrote to stdout");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stderr.contains("expected FIRST LAST"), "{args:?}: {stderr}");
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(root.path().join(name)).unwrap(),
+        original
+    );
+
+    let control = run(&["preview", name, "1", "2"]);
+    assert!(control.status.success());
+    drop(listener.stdin.take());
+    assert!(listener.wait().unwrap().success());
+    let events: Vec<Value> = frames
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["reason"], "beforeEdit");
+    assert_eq!(events[0]["lines"], serde_json::json!([1, 2]));
+    assert_eq!(
+        fs::read_to_string(root.path().join(name)).unwrap(),
+        original
+    );
+}
