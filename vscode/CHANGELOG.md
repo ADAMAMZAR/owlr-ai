@@ -6,6 +6,15 @@
 
 - Last AI Changes shows how many files in each group belong to the open workspace folders.
 
+### Changed
+
+- Renamed the Claude Code and Codex skill from `owlr-ai` to `ide-use`.
+  Run `owlr init` and start a new agent session. Setup migrates unmodified
+  releases and preserves customized copies.
+- Renamed the Claude Code live writing plugin from `owlr-live` to
+  `ide-live-use`. Setup migrates unmodified copies and keeps customized
+  plugins in place without duplicating hooks.
+
 ### Fixed
 
 - Invalid `owlr watch` commands print the expected syntax, `owlr watch terminal|vscode on|off`.

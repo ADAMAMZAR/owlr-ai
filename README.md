@@ -80,7 +80,7 @@ You need Claude Code, Codex, Gemini CLI or Antigravity Desktop with Gemini.
 
 <p align="center">
   <img src="docs/init.gif" width="720"
-       alt="owlr init finds Claude Code and Codex, then installs the global hooks and the owlr-ai skill for both">
+       alt="owlr init finds Claude Code and Codex, then installs the global hooks and the ide-use skill for both">
 </p>
 
 Select your agents in the setup prompt. For standalone Gemini CLI, use
@@ -273,7 +273,7 @@ or press Enter to skip it. Use ↑/↓ to move, Space to toggle an agent or
 **All detected agents**, and Enter to confirm. Esc cancels the selection.
 For unattended setup use `owlr init --all` to select all detected agents.
 Open a new session in each selected agent. For Claude Code and Codex, setup
-installs the `owlr-ai` skill and merges OWLR's edit and session hooks into
+installs the `ide-use` skill and merges OWLR's edit and session hooks into
 `~/.claude/settings.json` and `~/.codex/hooks.json`. The CLI respects
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME`. In Codex, review the new hooks using
 `/hooks` or **Settings > Hooks**. To configure only one agent, run
@@ -289,7 +289,9 @@ the same menu manually.
 **Update available** means
 `owlr init` can upgrade a recognized older copy of the skill. **Locally modified**
 means the contents differ from known releases. Setup preserves these files for
-manual review. It also migrates an unmodified `owlr-workspace` skill.
+manual review. Run `owlr init` to migrate packaged copies of `owlr-ai` or
+`owlr-workspace` to `ide-use`. Setup keeps linked folders and folders with
+extra files.
 Use `owlr --help` for the command guide or `owlr <command> --help` for syntax.
 The installed skill asks which editor you use, whether to prefer its integrated
 terminal or Windows Terminal, and whether to select the shell automatically.
@@ -536,7 +538,7 @@ When Codex is detected, **Agents → Codex** shows how many of
 Owlr’s five hooks are enabled and trusted. Choose **Enable all** to turn
 previously approved hooks back on. If a hook needs approval, review the
 command and events before choosing **Trust & enable all**. **Set up Codex**
-installs missing hooks and the Owlr skill.
+installs missing hooks and the `ide-use` skill.
 
 If hook support is off for your entire Codex account, **Enable hooks for this account**
 turns it on separately. This can also allow other trusted hooks to run.
@@ -581,8 +583,10 @@ An unattributed preview appears only in **Auto** while no agent holds it.
 
 #### Live writing with Claude Code
 
-`owlr init` and **Set up hooks** install a small Claude Code plugin in
-`~/.claude/skills/owlr-live/`. New sessions load it by themselves. While the
+`owlr init` and **Set up hooks** install the `ide-live-use` Claude Code plugin in
+`~/.claude/skills/ide-live-use/`. Setup renames an unmodified `owlr-live` copy
+and leaves a customized copy in place without installing a second plugin.
+New sessions load the plugin automatically. While the
 model writes the arguments of an Edit or Write call, the plugin passes them to
 the local Owlr CLI, and the editor types them about a quarter of a second
 later. The frame is read-only: your file changes only when Claude Code applies
@@ -609,7 +613,7 @@ one you have changed alone. Delete the folder to remove it.
 
 With **Auto** selected, Codex Desktop can send read-only drafts before
 applying a patch. Update the CLI and extension, run `owlr setup --agent codex`
-and use the **owlr-ai** skill in a new local chat. The skill asks Codex to
+and use the **ide-use** skill in a new local chat. The skill asks Codex to
 send each growing patch section to `owlr live` on standard input while composing
 larger edits. Each preview is a snapshot of one file. This requires a client
 that can retain patch text across tool calls. The agent chooses when to send

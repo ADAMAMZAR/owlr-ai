@@ -1,5 +1,5 @@
 ---
-name: owlr-ai
+name: ide-use
 description: Use when working on local code with the owlr CLI installed to choose or remember the user's editor, file previews, and visible terminal for agent commands.
 ---
 

@@ -13,7 +13,8 @@ const ownHook = /owlr(\.exe)?['"\\]* hook --agent claude-code/;
 // Only for people who already set up Claude Code with a version that had no
 // plugin. New users get it from setup, and nobody's choice to skip it is reopened.
 async function connectedWithoutPlugin() {
-    if (existsSync(path.join(path.dirname(settings), "skills", "owlr-live"))) return false;
+    const skills = path.join(path.dirname(settings), "skills");
+    if (["ide-live-use", "owlr-live"].some(name => existsSync(path.join(skills, name)))) return false;
     try {
         const text = await readFile(settings, "utf8");
         return ownHook.test(text) && JSON.parse(text.replace(/^﻿/, "")).disableAllHooks !== true;

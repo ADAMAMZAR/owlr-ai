@@ -11,12 +11,12 @@ const complete = { label: "Enabled · 7/7" };
 const hook = command => ({ hooks: { PostToolUse: [{ hooks: [{ type: "command", command }] }] } });
 const connected = hook("/home/me/.cargo/bin/owlr hook --agent claude-code --editor");
 
-function fixture(t, { settings = connected, plugin = false, statuses = [missing], installer = true, updated = true, choice } = {}) {
+function fixture(t, { settings = connected, plugin, statuses = [missing], installer = true, updated = true, choice } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "owlr-offer-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const file = path.join(dir, "settings.json");
     if (settings) fs.writeFileSync(file, JSON.stringify(settings));
-    if (plugin) fs.mkdirSync(path.join(dir, "skills", "owlr-live"), { recursive: true });
+    if (plugin) fs.mkdirSync(path.join(dir, "skills", plugin), { recursive: true });
     const f = { prompts: [], errors: [], enabled: [], updates: 0, saved: {}, focused: true, choice };
     const mocks = {
         vscode: { window: {
@@ -82,7 +82,8 @@ test("a failed update or hooks that need a review never report success", async t
 test("nobody else is asked", async t => {
     for (const options of [
         { settings: null }, { settings: hook("other hook --agent claude-code") }, { settings: { ...connected, disableAllHooks: true } },
-        { plugin: true }, { statuses: [old], installer: false }, { statuses: [{ label: "CLI required", detail: "Install" }] }
+        { plugin: "ide-live-use" }, { plugin: "owlr-live" },
+        { statuses: [old], installer: false }, { statuses: [{ label: "CLI required", detail: "Install" }] }
     ]) {
         const f = fixture(t, options);
         assert.equal(await f.window().show(), false);

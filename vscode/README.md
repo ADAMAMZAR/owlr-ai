@@ -62,7 +62,7 @@ If you set up Claude Code, Gemini
 CLI or Antigravity Desktop hooks with an earlier version, choose **Set up
 hooks** again to add the end-of-response event and, for Claude Code, live
 writing. New Claude Code sessions then show edits while they are generated.
-In Codex Desktop the **owlr-ai** skill can preview larger patches in blocks
+In Codex Desktop the **ide-use** skill can preview larger patches in blocks
 before saving. Update the CLI and run `owlr setup --agent codex` to update the skill.
 Where that is not available, edits are replayed as soon as they are applied.
 **Manual** lets you choose

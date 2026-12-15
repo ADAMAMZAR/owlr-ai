@@ -5,15 +5,16 @@ use std::{
     path::Path,
 };
 
-const SKILL: &str = include_str!("../../skills/owlr-ai/SKILL.md");
-const LEGACY: &str = "owlr-workspace";
+const SKILL: &str = include_str!("../../skills/ide-use/SKILL.md");
+const NAME: &str = "ide-use";
 
-// SHA-256 of published owlr-ai skills with LF endings. Keep old entries when
+// SHA-256 of packaged skills with LF endings. Keep old entries when
 // shipping a new skill so upgrades can skip intermediate releases.
 const PACKAGED: &[&str] = &[
     "070f462260b377a98c51310ec01f9cc1170d13a8d139ba84c814aa5f946767a9", // v0.1.18
     "9b615c6c35f5ae7b5c909f18fe2c9940f870d07f33fc39cb00d0e8cd3390f439", // v0.1.19
     "5ae2568abf94ec4c496a1f1c25cca5316637f2a472a6fabbfb8bfc64885a0188", // Codex live drafts
+    "3b6ae50d2e7aa74ff5280ec65a16321c4485f7e52ab1efb9f46caf0e643a1624", // ide-use
 ];
 
 enum Skill {
@@ -59,13 +60,13 @@ fn upgrade(path: &Path, original: &str) -> io::Result<()> {
 }
 
 pub(super) fn inspect(root: &Path) -> io::Result<(&'static str, bool)> {
-    let path = root.join("owlr-ai/SKILL.md");
+    let path = root.join(NAME).join("SKILL.md");
     match fs::read_to_string(&path).map(|text| classify(&text)) {
         Ok(Skill::Current) => Ok(("Installed", true)),
         Ok(Skill::Outdated) => Ok(("Update available", false)),
         Ok(Skill::Custom) => Ok(("Locally modified", false)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((
-            if root.join(LEGACY).try_exists()? {
+            if root.join("owlr-ai").try_exists()? || root.join("owlr-workspace").try_exists()? {
                 "Legacy name; run owlr init"
             } else {
                 "Not installed"
@@ -78,7 +79,7 @@ pub(super) fn inspect(root: &Path) -> io::Result<(&'static str, bool)> {
 
 pub(super) fn install(root: &Path) -> io::Result<(&'static str, bool)> {
     fs::create_dir_all(root)?;
-    let dest = root.join("owlr-ai");
+    let dest = root.join(NAME);
     let path = dest.join("SKILL.md");
     let lock = fs::File::options()
         .create(true)
@@ -113,9 +114,23 @@ pub(super) fn install(root: &Path) -> io::Result<(&'static str, bool)> {
             }
         }
     };
-    let old = root.join(LEGACY);
+    let ai = retire_legacy(root, "owlr-ai")?;
+    let workspace = retire_legacy(root, "owlr-workspace")?;
+    Ok(match (ai, workspace) {
+        (true, true) => (status, true),
+        (false, true) => ("Installed; custom owlr-ai preserved", false),
+        (true, false) => ("Installed; custom owlr-workspace preserved", false),
+        (false, false) => (
+            "Installed; custom owlr-ai and owlr-workspace preserved",
+            false,
+        ),
+    })
+}
+
+fn retire_legacy(root: &Path, name: &str) -> io::Result<bool> {
+    let old = root.join(name);
     if !old.try_exists()? {
-        return Ok((status, true));
+        return Ok(true);
     }
     // Only retire an unmodified, single-file release. Never traverse linked
     // directories or remove extra files that belong to the user.
@@ -125,28 +140,34 @@ pub(super) fn install(root: &Path) -> io::Result<(&'static str, bool)> {
         && fs::symlink_metadata(&old_file).is_ok_and(|m| m.file_type().is_file())
     {
         let bytes = fs::read(&old_file)?;
-        let hash = format!("{:x}", Sha256::digest(&bytes));
-        let known = matches!(
-            hash.as_str(),
-            "015928f26574ede046085ed1e7cf07dd5e354a84346267114a70e4328852ae03"
-                | "44423e207657b8176a180ef2fd6d275143df3e59243064170b839d0524da1a36"
-        );
-        if known
-            || std::str::from_utf8(&bytes).is_ok_and(|text| {
-                text.replace("\r\n", "\n")
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return Ok(false);
+        };
+        let normalized = text.replace("\r\n", "\n");
+        let known = match name {
+            "owlr-ai" => normalized.starts_with("---\nname: owlr-ai\n") && packaged(&normalized),
+            "owlr-workspace" => {
+                let hash = format!("{:x}", Sha256::digest(&bytes));
+                matches!(
+                    hash.as_str(),
+                    "015928f26574ede046085ed1e7cf07dd5e354a84346267114a70e4328852ae03"
+                        | "44423e207657b8176a180ef2fd6d275143df3e59243064170b839d0524da1a36"
+                ) || normalized
                     == SKILL.replace("\r\n", "\n").replacen(
-                        "name: owlr-ai",
+                        "name: ide-use",
                         "name: owlr-workspace",
                         1,
                     )
-            })
-        {
+            }
+            _ => false,
+        };
+        if known && fs::read(&old_file)? == bytes {
             fs::remove_file(old_file)?;
             fs::remove_dir(old)?;
-            return Ok(("Installed", true));
+            return Ok(true);
         }
     }
-    Ok(("Installed; custom owlr-workspace preserved", false))
+    Ok(false)
 }
 
 #[test]

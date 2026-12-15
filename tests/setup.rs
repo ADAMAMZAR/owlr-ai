@@ -89,8 +89,8 @@ fn panel_claude_counts_missing_events_and_requires_fresh_consent_for_global_chan
     let ready = apply(root, agent, &setup);
     assert_eq!(ready["active"], 7);
     assert!(ready["action"].is_null());
-    assert!(!root.join("claude/skills/owlr-ai").exists());
-    let plugin = root.join("claude/skills/owlr-live");
+    assert!(!root.join("claude/skills/ide-use").exists());
+    let plugin = root.join("claude/skills/ide-live-use");
     assert!(plugin.join("hooks/register.ts").is_file());
     let mut config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(config["theme"], "dark");
@@ -360,7 +360,7 @@ fn init_merges_both_user_configs_and_is_repeatable() {
 fn claude_setup_installs_the_live_plugin_and_updates_only_its_own_copy() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let plugin = root.join("claude/skills/owlr-live");
+    let plugin = root.join("claude/skills/ide-live-use");
     let cli = plugin.join("hooks/cli.ts");
     let setup = || {
         let output = owlr(root, &["setup", "--agent", "claude-code"]);
@@ -370,7 +370,10 @@ fn claude_setup_installs_the_live_plugin_and_updates_only_its_own_copy() {
     setup();
     for file in [".claude-plugin/plugin.json", "hooks/hooks.json"] {
         let text = fs::read_to_string(plugin.join(file)).unwrap();
-        assert!(serde_json::from_str::<Value>(&text).is_ok());
+        let json = serde_json::from_str::<Value>(&text).unwrap();
+        if file == ".claude-plugin/plugin.json" {
+            assert_eq!(json["name"], "ide-live-use");
+        }
     }
     // The plugin starts the CLI directly, without looking it up on PATH.
     let installed = fs::read_to_string(&cli).unwrap();
@@ -449,11 +452,11 @@ fn status_is_read_only_and_reflects_hook_coverage() {
 fn setup_migrates_packaged_skills_and_preserves_user_edits() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let skill = include_str!("../skills/owlr-ai/SKILL.md");
+    let skill = include_str!("../skills/ide-use/SKILL.md");
     for (agent, old) in [
         (
             "claude",
-            skill.replacen("name: owlr-ai", "name: owlr-workspace", 1),
+            skill.replacen("name: ide-use", "name: owlr-workspace", 1),
         ),
         ("codex", "custom instructions".to_string()),
     ] {
@@ -469,7 +472,7 @@ fn setup_migrates_packaged_skills_and_preserves_user_edits() {
         fs::read_to_string(root.join("codex/skills/owlr-workspace/SKILL.md")).unwrap(),
         "custom instructions"
     );
-    let dest = root.join("claude/skills/owlr-ai/SKILL.md");
+    let dest = root.join("claude/skills/ide-use/SKILL.md");
     assert_eq!(fs::read_to_string(&dest).unwrap(), skill);
     assert!(owlr(root, &["init", "--all"]).status.success());
     fs::write(&dest, "my instructions").unwrap();
@@ -482,13 +485,64 @@ fn setup_migrates_packaged_skills_and_preserves_user_edits() {
 }
 
 #[test]
+fn init_migrates_owlr_ai_only_when_the_whole_directory_is_packaged() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let current = include_str!("../skills/ide-use/SKILL.md");
+    let previous = include_str!("fixtures/owlr-ai-v0.1.18.md");
+    let codex = root.join("codex/skills/owlr-ai");
+    let claude = root.join("claude/skills/owlr-ai");
+    fs::create_dir_all(&codex).unwrap();
+    fs::create_dir_all(&claude).unwrap();
+    let windows = previous.replace("\r\n", "\n").replace('\n', "\r\n");
+    fs::write(codex.join("SKILL.md"), &windows).unwrap();
+    fs::write(claude.join("SKILL.md"), "custom").unwrap();
+
+    let before = owlr(root, &["status"]);
+    assert!(before.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&before.stdout)
+            .matches("Legacy name")
+            .count(),
+        2
+    );
+    assert_eq!(fs::read_to_string(codex.join("SKILL.md")).unwrap(), windows);
+    assert!(!root.join("codex/skills/ide-use").exists());
+
+    let result = owlr(root, &["init", "--all"]);
+    assert!(result.status.success());
+    assert!(String::from_utf8_lossy(&result.stdout).contains("custom owlr-ai preserved"));
+    assert!(!codex.exists());
+    assert_eq!(
+        fs::read_to_string(claude.join("SKILL.md")).unwrap(),
+        "custom"
+    );
+    for agent in ["claude", "codex"] {
+        let path = root.join(agent).join("skills/ide-use/SKILL.md");
+        assert_eq!(fs::read_to_string(path).unwrap(), current);
+    }
+
+    fs::write(claude.join("SKILL.md"), previous).unwrap();
+    fs::write(claude.join("notes.txt"), "keep").unwrap();
+    assert!(owlr(root, &["init", "--all"]).status.success());
+    assert!(claude.join("SKILL.md").exists());
+    assert_eq!(
+        fs::read_to_string(claude.join("notes.txt")).unwrap(),
+        "keep"
+    );
+    fs::remove_file(claude.join("notes.txt")).unwrap();
+    assert!(owlr(root, &["init", "--all"]).status.success());
+    assert!(!claude.exists());
+}
+
+#[test]
 fn init_upgrades_only_recognized_releases_and_status_is_read_only() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let current = include_str!("../skills/owlr-ai/SKILL.md");
+    let current = include_str!("../skills/ide-use/SKILL.md");
     let previous = include_str!("fixtures/owlr-ai-v0.1.18.md").replace("\r\n", "\n");
-    let codex = root.join("codex/skills/owlr-ai/SKILL.md");
-    let claude = root.join("claude/skills/owlr-ai/SKILL.md");
+    let codex = root.join("codex/skills/ide-use/SKILL.md");
+    let claude = root.join("claude/skills/ide-use/SKILL.md");
     let custom = format!("{previous}\nCustom instructions\n");
     for path in [&codex, &claude] {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -535,7 +589,7 @@ fn init_upgrades_only_recognized_releases_and_status_is_read_only() {
     assert_eq!(
         String::from_utf8_lossy(&after.stdout)
             .lines()
-            .filter(|line| line.contains("owlr-ai skill") && line.contains("Installed"))
+            .filter(|line| line.contains("ide-use skill") && line.contains("Installed"))
             .count(),
         2
     );

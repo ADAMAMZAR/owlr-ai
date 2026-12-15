@@ -10,8 +10,8 @@ perspective. This guide applies to the whole repository.
 | If the change affects… | Start here |
 | --- | --- |
 | CLI arguments, status or watch switches | `src/main.rs` dispatches commands. `src/watch.rs` owns the per-user watch markers. |
-| Agent setup or hook installation | `src/setup.rs` and `src/setup/`. The installed agent skill comes from `skills/owlr-ai/SKILL.md`, embedded at compile time. |
-| Live writing with Claude Code | `plugins/claude-code/` is the Claude Code plugin, embedded and installed by `src/setup/live.rs`. Test it with `claude plugin test plugins/claude-code`. It feeds `src/live.rs`, then `vscode/src/live.ts`. |
+| Agent setup or hook installation | `src/setup.rs` and `src/setup/`. The installed agent skill comes from `skills/ide-use/SKILL.md`, embedded at compile time. |
+| Live writing with Claude Code | `plugins/claude-code/` is the Claude Code plugin, embedded and installed by `src/setup/live.rs`. Test it with `claude plugin test plugins/claude-code` on Claude Code 2.1.345 or later. Versions without `$.process.open`, such as 2.1.332, fail every test with `"process.open" is not an event`. There the installed plugin only skips the live preview. It feeds `src/live.rs`, then `vscode/src/live.ts`. |
 | Live previews with Codex | `src/codex_live.rs` forwards patch sections from the agent skill or app-server notifications to `vscode/src/codex-live.ts`. Confirmations use the usual hook and Desktop paths. |
 | Hook events or editor communication | Follow an event from `src/hook.rs` through `src/listener.rs` to `vscode/src/extension.ts`. For selection requests also check `vscode/src/selection.ts`. |
 | Edit grouping, replay or follow mode | In `vscode/src/`, start with `groups.ts`, `patch.ts`, `replay.ts`, `playback.ts` or `follow.ts`. VS Code commands and settings are declared in `vscode/package.json`. |

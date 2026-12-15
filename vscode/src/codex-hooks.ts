@@ -70,7 +70,7 @@ async function plan(client: Client, roots: string[]): Promise<Plan> {
     }
     const setup = (count: number, hooks: Hook[]) => actionable({
         label: "Not configured · " + count + "/" + events.length, action: "Set up Codex",
-        detail: "Install missing Owlr hooks and the owlr-ai skill, then review the hooks."
+        detail: "Install missing Owlr hooks and the ide-use skill, then review the hooks."
     }, hooks);
     // A fresh CODEX_HOME may not exist yet. The app server needs the directory to start.
     if (!existsSync(codexHome)) return setup(0, []);

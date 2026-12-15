@@ -81,8 +81,12 @@ function Remove-PackagedSkill($root, $name) {
             return
         }
     }
-    $hashes = if ($name -eq 'owlr-ai') {
+    $hashes = if ($name -eq 'ide-use') {
+        '3B6AE50D2E7AA74FF5280EC65A16321C4485F7E52AB1EFB9F46CAF0E643A1624'
+    } elseif ($name -eq 'owlr-ai') {
         '070F462260B377A98C51310EC01F9CC1170D13A8D139BA84C814AA5F946767A9'
+        '9B615C6C35F5AE7B5C909F18FE2C9940F870D07F33FC39CB00D0E8CD3390F439'
+        '5AE2568ABF94EC4C496A1F1C25CCA5316637F2A472A6FABBFB8BFC64885A0188'
     } else {
         '44423E207657B8176A180EF2FD6D275143DF3E59243064170B839D0524DA1A36'
         '015928F26574EDE046085ED1E7CF07DD5E354A84346267114A70E4328852AE03'
@@ -103,7 +107,7 @@ foreach ($profileInfo in @(
     @{ Agent='codex'; Root=(Get-ConfigRoot 'CODEX_HOME' '.codex'); File='hooks.json' }
 )) {
     Remove-AgentHooks (Join-Path $profileInfo.Root $profileInfo.File) $profileInfo.Agent
-    foreach ($name in 'owlr-ai','owlr-workspace') { Remove-PackagedSkill $profileInfo.Root $name }
+    foreach ($name in 'ide-use','owlr-ai','owlr-workspace') { Remove-PackagedSkill $profileInfo.Root $name }
 }
 if ([IO.File]::Exists($binary)) {
     Write-Output "CLI: $binary"

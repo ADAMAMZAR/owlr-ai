@@ -91,7 +91,7 @@ fn report_agents(agents: &[&str], mode: Mode) -> ExitCode {
     }
     if !inspect && success {
         ui::section("Next steps");
-        ui::note("  Open a new agent session to load owlr-ai.");
+        ui::note("  Open a new agent session to load ide-use.");
         if agents.contains(&"codex") {
             ui::note("  Review new Codex hooks in /hooks or Settings > Hooks.");
         }
@@ -194,7 +194,7 @@ fn agent_report(agent: &str, mode: Mode) -> io::Result<()> {
         } else {
             skill::install(&skills)?
         };
-        ui::row("owlr-ai skill", label, ready);
+        ui::row("ide-use skill", label, ready);
     }
     if let Some(error) = hook_error {
         return Err(error);
