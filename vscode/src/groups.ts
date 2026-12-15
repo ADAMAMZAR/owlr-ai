@@ -148,6 +148,11 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
         }
         return [];
     }
+    private describe(group: Group) {
+        const count = this.visibleFiles(group).length;
+        const files = `${count} ${count === 1 ? "file" : "files"}`;
+        return group.agent ? `${group.agent} · ${files}` : files;
+    }
     private label(group: Group) {
         const badge = group === this.visible[0] ? "(last) " : group.commit ? "(" + group.commit.slice(0, 8) + ") " : "";
         return badge + group.title;
@@ -162,7 +167,7 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
                 const open = expanded.has(group.id);
                 const rows: Row[] = [{
                     label: (open ? "$(chevron-down) " : "$(chevron-right) ") + this.label(group),
-                    description: group.agent, node: group
+                    description: this.describe(group), node: group
                 }];
                 if (open) for (const file of group.files.filter(f => this.inProject(f))) rows.push({
                     label: "    $(file) " + vscode.workspace.asRelativePath(vscode.Uri.parse(file.uri)), node: file
@@ -198,9 +203,7 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
             item.id = node.id;
             item.iconPath = new vscode.ThemeIcon(severe(node) ? "warning" : "folder");
             item.contextValue = "owlrGroup";
-            const count = this.visibleFiles(node).length;
-            const files = `${count} ${count === 1 ? "file" : "files"}`;
-            item.description = node.agent ? `${node.agent} · ${files}` : files;
+            item.description = this.describe(node);
             item.tooltip = node.title + (node.agent ? "\n" + node.agent : "") + (node.commit ? "\n" + node.commit : "")
                 + (hasStructure(node) ? "\nStructure: " + (node.structure!.error ?? node.structure!.summary) : "");
             return item;

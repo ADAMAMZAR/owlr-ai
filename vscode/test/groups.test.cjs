@@ -46,14 +46,18 @@ test("Last AI Changes scopes stored groups, mixed edits and the last badge to op
         { id: "both", title: "Both", agent: "Codex", files: [local, other] }
     ];
     let updateFolders;
+    const commands = {}, picker = { onDidAccept() {}, onDidHide() {}, show() {} };
     const vscode = {
         EventEmitter: class { fire() {} },
         Uri: { parse: uri => ({ scheme: "file", fsPath: fileURLToPath(uri) }) },
         TreeItem: class { constructor(label) { this.label = label; } },
         ThemeIcon: class {}, TreeItemCollapsibleState: { Collapsed: 1 },
         workspace: { workspaceFolders: [folder(first)], onDidChangeWorkspaceFolders(fn) { updateFolders = fn; } },
-        window: { createTreeView: () => ({ onDidChangeVisibility() {} }), onDidChangeWindowState() {} },
-        commands: { registerCommand() {} }
+        window: {
+            createTreeView: () => ({ onDidChangeVisibility() {} }), onDidChangeWindowState() {},
+            createQuickPick: () => picker
+        },
+        commands: { registerCommand: (id, fn) => { commands[id] = fn; } }
     };
     const load = Module._load;
     const mock = t.mock.method(Module, "_load", function(id, ...args) {
@@ -88,4 +92,12 @@ test("Last AI Changes scopes stored groups, mixed edits and the last badge to op
     assert.equal(tree.getChildren(history[0])[0].kind, "structure");
     assert.equal(tree.getTreeItem(history[0]).description, "1 file");
     assert.equal(tree.getTreeItem(history[0]).label, "(last) Other project");
+    history.push({ id: "bare", title: "No agent", files: [local, other, other] });
+    vscode.workspace.workspaceFolders = [folder(first)];
+    updateFolders();
+    tree.onDidChangeTreeData = () => ({ dispose() {} });
+    vscode.workspace.asRelativePath = uri => uri.fsPath;
+    commands["owlr.browseGroups"]();
+    const rows = () => picker.items.map(row => [row.label, row.description]);
+    assert.deepEqual(rows(), [["$(chevron-right) (last) Both", "Codex · 1 file"], ["$(chevron-right) No agent", "1 file"]]);
 });
