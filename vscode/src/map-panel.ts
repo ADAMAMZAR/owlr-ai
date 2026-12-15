@@ -155,7 +155,7 @@ function html(webview: vscode.Webview, extension: vscode.Uri) {
 </header>
 <div id="summary" hidden></div>
 <main>
-  <svg id="canvas" role="img" aria-label="Project map"><defs>${["same", "added", "removed", "changed"].map(arrow).join("")}</defs><g id="viewport"></g></svg>
+  <svg id="canvas" role="group" aria-label="Project map"><defs>${["same", "added", "removed", "changed"].map(arrow).join("")}</defs><g id="viewport"></g></svg>
   <div id="empty" hidden></div>
 </main>
 <footer id="info"></footer>
