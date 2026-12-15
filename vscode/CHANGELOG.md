@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Browse Change Groups shows each group's file count, like the Last AI Changes view.
+
 ## 0.1.27 - 2026-12-15
 
 ### Added
