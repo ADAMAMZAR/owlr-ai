@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- Mermaid page diagrams show pages whose paths differ only in punctuation, such
+  as `/user-settings` and `/user_settings`, as separate nodes.
+
 ## 0.1.26 - 2026-12-15
 
 ### Changed

@@ -61,6 +61,59 @@ fn maps_pages_navigation_and_api_calls() {
 }
 
 #[test]
+fn pages_differing_only_in_punctuation_get_distinct_mermaid_ids() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("package.json"),
+        r#"{"dependencies":{"next":"*"}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("app/user-settings")).unwrap();
+    fs::create_dir_all(root.join("app/user_settings")).unwrap();
+    fs::write(
+        root.join("app/page.tsx"),
+        r#"export default () => <a href="/user-settings">Settings</a>;"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/user-settings/page.tsx"),
+        "export default () => <p>dash</p>;",
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/user_settings/page.tsx"),
+        "export default () => <p>under</p>;",
+    )
+    .unwrap();
+
+    let model: Value = serde_json::from_slice(&map(root, &["."])).unwrap();
+    assert_eq!(
+        model["navigation"],
+        json!([{"from": "/", "to": "/user-settings", "via": "app/page.tsx"}])
+    );
+
+    let export = || {
+        String::from_utf8(map(root, &[".", "--format", "mermaid", "--view", "pages"])).unwrap()
+    };
+    let first = export();
+    assert_eq!(first, export(), "output must be stable");
+
+    let dash = "n__2fuser_2dsettings";
+    let under = "n__2fuser_5fsettings";
+    assert!(first.contains(&format!("  {dash}[\"/user-settings\"]")), "{first}");
+    assert!(first.contains(&format!("  {under}[\"/user_settings\"]")), "{first}");
+    assert!(first.contains(&format!("  n__2f --> {dash}\n")), "{first}");
+    assert!(!first.contains(&format!("--> {under}")), "{first}");
+    // Orphan styling targets the same ids as the node declarations.
+    assert!(first.contains(&format!("  style {under} stroke-dasharray")), "{first}");
+    assert!(!first.contains(&format!("style {dash} ")), "{first}");
+
+    let all = String::from_utf8(map(root, &[".", "--format", "mermaid"])).unwrap();
+    assert!(all.contains(&first), "combined export embeds the pages view");
+}
+
+#[test]
 fn diffs_migrations_and_ignores_unrelated_sql() {
     let work = tempfile::tempdir().unwrap();
     let root = work.path();

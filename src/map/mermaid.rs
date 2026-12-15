@@ -21,9 +21,19 @@ pub fn render(model: &Model, view: &str) -> Result<String, String> {
     }
 }
 
+/// Injective node id: ASCII alphanumerics stay as they are and every other
+/// byte (including `_`) becomes `_` plus two lowercase hex digits, so texts
+/// that differ only in punctuation never share a node.
 fn id(text: &str) -> String {
-    let id: String = text.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    format!("n_{id}")
+    let mut id = String::from("n_");
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() {
+            id.push(byte as char);
+        } else {
+            let _ = write!(id, "_{byte:02x}");
+        }
+    }
+    id
 }
 
 fn label(text: &str) -> String {
