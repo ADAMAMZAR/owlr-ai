@@ -41,9 +41,9 @@ test("Last AI Changes scopes stored groups, mixed edits and the last badge to op
     const entry = root => ({ uri: pathToFileURL(path.join(root, "index.ts")).href, line: 0 });
     const local = entry(first), other = entry(second);
     const history = [
-        { id: "foreign", title: "Other project", files: [other] },
+        { id: "foreign", title: "Other project", files: [other], structure: { summary: "Added module", lines: ["Added module"] } },
         { id: "empty", title: "No changes", files: [] },
-        { id: "both", title: "Both", files: [local, other] }
+        { id: "both", title: "Both", agent: "Codex", files: [local, other] }
     ];
     let updateFolders;
     const vscode = {
@@ -66,6 +66,7 @@ test("Last AI Changes scopes stored groups, mixed edits and the last badge to op
     assert.deepEqual(ids(), ["both"]);
     assert.deepEqual(tree.getChildren(history[2]), [local]);
     assert.equal(tree.getTreeItem(history[2]).label, "(last) Both");
+    assert.equal(tree.getTreeItem(history[2]).description, "Codex · 1 file");
     const shown = [];
     vscode.Range = class {};
     vscode.workspace.openTextDocument = async uri => ({ uri, lineCount: 1, lineAt: () => ({ range: { start: 0 } }) });
@@ -83,5 +84,8 @@ test("Last AI Changes scopes stored groups, mixed edits and the last badge to op
     updateFolders();
     assert.deepEqual(ids(), ["foreign", "both"]);
     assert.deepEqual(tree.getChildren(history[2]), [local, other]);
+    assert.equal(tree.getTreeItem(history[2]).description, "Codex · 2 files");
+    assert.equal(tree.getChildren(history[0])[0].kind, "structure");
+    assert.equal(tree.getTreeItem(history[0]).description, "1 file");
     assert.equal(tree.getTreeItem(history[0]).label, "(last) Other project");
 });

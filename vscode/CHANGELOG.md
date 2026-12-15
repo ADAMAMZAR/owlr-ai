@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Last AI Changes shows how many files in each group belong to the open workspace folders.
+
 ### Fixed
 
 - Mermaid page diagrams show pages whose paths differ only in punctuation, such

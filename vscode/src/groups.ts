@@ -134,10 +134,13 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
     snapshots() {
         return new Set(this.groups.flatMap(g => [g.structure?.before, g.structure?.after]).filter((id): id is string => !!id));
     }
+    private visibleFiles(group: Group) {
+        return group.files.filter(file => this.inProject(file));
+    }
     getChildren(node?: Node): Node[] {
         if (!node) return this.visible;
         if ("files" in node) {
-            const files = node.files.filter(file => this.inProject(file));
+            const files = this.visibleFiles(node);
             return files.length && hasStructure(node) ? [{ kind: "structure", group: node }, ...files] : files;
         }
         if ("kind" in node && node.kind === "structure") {
@@ -195,9 +198,9 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
             item.id = node.id;
             item.iconPath = new vscode.ThemeIcon(severe(node) ? "warning" : "folder");
             item.contextValue = "owlrGroup";
-            // The agent that wrote the group, to the right of its title. A real
-            // right-aligned decoration badge would be capped at two characters.
-            item.description = node.agent;
+            const count = this.visibleFiles(node).length;
+            const files = `${count} ${count === 1 ? "file" : "files"}`;
+            item.description = node.agent ? `${node.agent} · ${files}` : files;
             item.tooltip = node.title + (node.agent ? "\n" + node.agent : "") + (node.commit ? "\n" + node.commit : "")
                 + (hasStructure(node) ? "\nStructure: " + (node.structure!.error ?? node.structure!.summary) : "");
             return item;
