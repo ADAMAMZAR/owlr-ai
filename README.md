@@ -4,6 +4,15 @@
 
 <h1 align="center">owlr</h1>
 
+<p align="center">
+  <a href="https://marketplace.visualstudio.com/items?itemName=JJordan0C.owlr"><img src="https://img.shields.io/badge/VS%20Code-Install-007ACC" alt="Install from VS Code Marketplace"></a>
+  <a href="https://open-vsx.org/extension/JJordan0C/owlr"><img src="https://img.shields.io/badge/Open%20VSX-Install-8E44AD" alt="Install from Open VSX"></a>
+  <a href="https://github.com/JJordan0C/owlr-ai/releases/latest"><img src="https://img.shields.io/github/v/release/JJordan0C/owlr-ai" alt="Latest GitHub release"></a>
+  <a href="https://open-vsx.org/extension/JJordan0C/owlr"><img src="https://img.shields.io/open-vsx/dt/JJordan0C/owlr?label=Downloads" alt="Open VSX downloads"></a>
+  <a href="#star-history"><img src="https://img.shields.io/github/stars/JJordan0C/owlr-ai?style=flat&amp;label=Stars" alt="GitHub stars"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/JJordan0C/owlr-ai" alt="MIT license"></a>
+</p>
+
 **Watch your coding agent work.** owlr follows Claude Code and Codex live in
 VS Code: every file the agent edits opens and is replayed as it changes, and
 every prompt becomes one group of changes you can review later.
@@ -750,3 +759,14 @@ publish the same packages as `JJordan0C.owlr` on Visual Studio Marketplace
 and Open VSX using Trusted Publishing. Each registry trusts `publish.yml`
 with its own GitHub environment (`vscode-marketplace` or `open-vsx`).
 Running the workflow manually builds and tests the packages without publishing them.
+
+## Star history
+
+<p align="center">
+  <a href="https://www.star-history.com/?type=date&amp;repos=JJordan0C%2Fowlr-ai">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=JJordan0C/owlr-ai&amp;type=Date&amp;theme=dark">
+      <img src="https://api.star-history.com/svg?repos=JJordan0C/owlr-ai&amp;type=Date" alt="GitHub stars over time for JJordan0C/owlr-ai">
+    </picture>
+  </a>
+</p>
