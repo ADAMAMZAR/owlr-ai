@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::{
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     net::TcpListener,
     process::{Command, Stdio},
 };
@@ -19,19 +19,11 @@ fn run_hook(agent: Option<&str>, port: Option<u16>, input: &str) {
     if let Some(port) = port {
         command.env("OWLR_PORT", port.to_string());
     }
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
+    // Without a port the hook can exit before the parent writes to a pipe.
+    let mut stdin = tempfile::tempfile().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    stdin.rewind().unwrap();
+    let output = command.stdin(Stdio::from(stdin)).output().unwrap();
     assert!(output.status.success());
     assert!(output.stdout.is_empty());
     assert!(output.stderr.is_empty());
