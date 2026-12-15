@@ -2,13 +2,15 @@
 
 ## Unreleased
 
+## 0.1.27 - 2026-12-15
+
 ### Added
 
 - Last AI Changes shows how many files in each group belong to the open workspace folders.
 
 ### Changed
 
-- Renamed the Claude Code and Codex skill from `owlr-ai` to `ide-use`.
+- Owlr CLI 0.1.6 renames the Claude Code and Codex skill from `owlr-ai` to `ide-use`.
   Run `owlr init` and start a new agent session. Setup migrates unmodified
   releases and preserves customized copies.
 - Renamed the Claude Code live writing plugin from `owlr-live` to
