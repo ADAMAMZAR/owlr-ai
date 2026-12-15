@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Project Map file nodes can now be focused with the keyboard, expose accessible names, and open their files with Enter or Space.
+
 ## 0.1.27 - 2026-12-15
 
 ### Added

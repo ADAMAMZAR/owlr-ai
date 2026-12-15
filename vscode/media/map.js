@@ -1,6 +1,6 @@
 // Owlr map webview: draws the scenes computed by the extension (map-layout.ts)
 // as SVG. Layout happens in the extension; this script only renders, pans,
-// zooms and reports clicks.
+// zooms and reports pointer or keyboard activations.
 (function () {
     const vscode = acquireVsCodeApi();
     const NS = "http://www.w3.org/2000/svg";
@@ -32,6 +32,15 @@
     function title(parent, content) {
         if (!content) return;
         el("title", {}, parent).textContent = content;
+    }
+    function nodeAccessibleName(node) {
+        const parts = [node.label];
+        if (node.file && node.file !== node.label) parts.push(node.file);
+        if (node.status && node.status !== "same") parts.push(node.status);
+        return `Open ${parts.join(", ")}`;
+    }
+    function openFile(file) {
+        vscode.postMessage({ type: "open", file });
     }
 
     function anchor(node, row, side) {
@@ -119,8 +128,8 @@
         const byId = new Map();
         for (const group of scene.groups) byId.set(group.id, group);
         for (const node of scene.nodes) byId.set(node.id, node);
-        const groupLayer = el("g", {}, viewport);
-        const edgeLayer = el("g", {}, viewport);
+        const groupLayer = el("g", { "aria-hidden": "true" }, viewport);
+        const edgeLayer = el("g", { "aria-hidden": "true" }, viewport);
         const nodeLayer = el("g", {}, viewport);
         for (const group of scene.groups) {
             const g = el("g", { class: `group status-${group.status}` }, groupLayer);
@@ -133,7 +142,16 @@
             el("path", { d, class: `edge edge-${edge.style} status-${edge.status}`, "marker-end": `url(#arrow-${edge.status})` }, edgeLayer);
         }
         for (const node of scene.nodes) {
-            const g = el("g", { class: `node node-${node.kind} status-${node.status}${node.file ? " clickable" : ""}`, "data-id": node.id }, nodeLayer);
+            const attrs = {
+                class: `node node-${node.kind} status-${node.status}${node.file ? " clickable" : ""}`,
+                "data-id": node.id
+            };
+            if (node.file) {
+                attrs.tabindex = "0";
+                attrs.role = "button";
+                attrs["aria-label"] = nodeAccessibleName(node);
+            }
+            const g = el("g", attrs, nodeLayer);
             title(g, [node.label, node.detail, node.file, ...(node.findings || []), node.status !== "same" ? node.status : ""].filter(Boolean).join("\n"));
             if (node.kind === "database") {
                 const rx = node.w / 2, ry = 8;
@@ -163,12 +181,21 @@
                 }
             }
             if (node.findings && node.findings.length) {
-                const badge = el("g", { class: "finding" }, g);
+                const badge = el("g", { class: "finding", "aria-hidden": "true" }, g);
                 el("circle", { cx: node.x + node.w, cy: node.y, r: 9 }, badge);
                 text(badge, node.x + node.w, node.y + 4, "!", "center");
                 title(badge, node.findings.join("\n"));
             }
-            if (node.file) g.addEventListener("click", () => vscode.postMessage({ type: "open", file: node.file }));
+            if (node.file) {
+                const file = node.file;
+                g.addEventListener("click", () => openFile(file));
+                g.addEventListener("keydown", event => {
+                    if (event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+                    if (event.key !== "Enter" && event.key !== " " && event.key !== "Spacebar") return;
+                    event.preventDefault();
+                    openFile(file);
+                });
+            }
         }
         for (const [id] of active) mark(id, true);
         applyTransform();

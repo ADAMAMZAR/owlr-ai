@@ -41,6 +41,9 @@ text.end { text-anchor: end; }
 .node .shape { fill: var(--box); stroke: var(--line); stroke-width: 1.2; }
 .node.clickable { cursor: pointer; }
 .node.clickable:hover .shape { stroke: var(--vscode-focusBorder); }
+.node.clickable:focus { outline: none; }
+.node.clickable:focus-visible { outline: 2px solid var(--vscode-focusBorder, #007fd4); outline-offset: 3px; }
+.node.clickable:focus-visible > .shape { stroke: var(--vscode-focusBorder, #007fd4); stroke-width: 2.6; }
 .node-layout .shape { stroke-dasharray: 2 2; }
 .node-database .shape { fill: var(--vscode-badge-background, #4d4d4d); }
 .divider { stroke: var(--line); }
