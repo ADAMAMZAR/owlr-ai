@@ -141,12 +141,22 @@ pub fn help() {
     println!("  {DIM}Flags{RESET}  -h, --help    -V, --version");
 }
 
-pub fn command_help(name: &str) -> bool {
-    let Some(Command(_, summary, usage)) = GROUPS
+fn find_command(name: &str) -> Option<&'static Command> {
+    GROUPS
         .iter()
         .flat_map(|(_, commands)| *commands)
         .find(|cmd| cmd.0 == name)
-    else {
+}
+
+/// Prints the expected syntax for a known command on stderr.
+pub fn usage_error(name: &str) {
+    if let Some(Command(_, _, usage)) = find_command(name) {
+        anstream::eprintln!("  {DIM}Usage{RESET}  owlr {usage}");
+    }
+}
+
+pub fn command_help(name: &str) -> bool {
+    let Some(Command(_, summary, usage)) = find_command(name) else {
         return false;
     };
     title(name);

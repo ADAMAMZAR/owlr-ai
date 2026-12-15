@@ -61,6 +61,11 @@ fn main() -> ExitCode {
             }
             return ExitCode::SUCCESS;
         }
+        ["watch", ..] => {
+            ui::error("Invalid watch command.");
+            ui::usage_error("watch");
+            return ExitCode::from(2);
+        }
         ["setup", "--agent", agent] => {
             return setup::report(&[agent], setup::Mode::Install);
         }

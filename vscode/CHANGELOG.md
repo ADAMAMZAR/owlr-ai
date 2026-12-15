@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Invalid `owlr watch` commands print the expected syntax, `owlr watch terminal|vscode on|off`.
 - Mermaid page diagrams show pages whose paths differ only in punctuation, such
   as `/user-settings` and `/user_settings`, as separate nodes.
 

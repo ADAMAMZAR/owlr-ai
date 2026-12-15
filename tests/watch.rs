@@ -96,3 +96,46 @@ fn independent_user_switches_apply_in_another_workspace() {
     );
     status("On", "On");
 }
+
+#[test]
+fn invalid_watch_commands_show_usage_and_change_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let settings = |home: &Path| {
+        let output = owlr(home, home, &["status"]);
+        assert!(output.status.success());
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.lines()
+            .filter(|line| line.contains("watch"))
+            .map(|line| line.trim().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        owlr(home, home, &["watch", "vscode", "off"])
+            .status
+            .success()
+    );
+    let before = settings(home);
+    for args in [
+        &["watch"][..],
+        &["watch", "terminal"],
+        &["watch", "editor", "on"],
+        &["watch", "terminal", "enable"],
+        &["watch", "terminal", "on", "extra"],
+    ] {
+        let output = owlr(home, home, args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("owlr watch terminal|vscode on|off"),
+            "{stderr}"
+        );
+        assert_eq!(settings(home), before, "{args:?}");
+    }
+    for flag in ["-h", "--help"] {
+        let output = owlr(home, home, &["watch", flag]);
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("terminal|vscode on|off"));
+    }
+}
