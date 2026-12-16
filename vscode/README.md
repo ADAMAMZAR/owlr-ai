@@ -116,3 +116,8 @@ bundled version offline. Choose **Update CLI** when a newer copy is available.
 | `owlr.agentTerminals` | `3` | Terminal tabs each agent can use at once. Further commands wait in line. |
 | `owlr.terminalIdleMinutes` | `5` | Close unused extra tabs after this many minutes (minimum 3), or sooner when all known sessions using the tab end. Active processes, unfinished PowerShell jobs or an inconclusive check postpone closure by another interval. The first tab and tabs used manually stay open. Use `null` to disable automatic closure and preserve all shell state. |
 | `owlr.structureSnapshots` | `true` | After each prompt, show what it changed in the project structure. |
+
+
+### AI Blame
+
+Run **Owlr AI: Toggle AI Blame** to show line-level gutter markers for verified edits Owlr observed while following agents. Hover a marked line to see the agent, edit group and time. **Owlr AI: Filter AI Blame Agents** changes only the visible markers, not who Owlr follows or how replays work. Markers are stored locally for this workspace, not in the repository; they do not reconstruct older edits or attribute manual edits. If Owlr cannot match a saved marker to the current file, it hides it rather than guessing.

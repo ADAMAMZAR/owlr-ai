@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Toggle AI Blame to see gutter markers and hover details for verified edits from followed agents. Filter markers by agent independently of Live Follow.
+
 ### Changed
 
 - Browse Change Groups shows each group's file count, like the Last AI Changes view.

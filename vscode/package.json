@@ -71,6 +71,8 @@
       ]
     },
     "commands": [
+      { "command": "owlr.toggleAttribution", "category": "Owlr AI", "title": "Toggle AI Blame", "enablement": "owlr.active" },
+      { "command": "owlr.filterAttribution", "category": "Owlr AI", "title": "Filter AI Blame Agents", "enablement": "owlr.active" },
       { "command": "owlr.showControls", "category": "Owlr AI", "title": "Show Controls", "enablement": "isWorkspaceTrusted" },
       { "command": "owlr.setup", "category": "Owlr AI", "title": "Set Up Agents" },
       { "command": "owlr.installCli", "category": "Owlr AI", "title": "Install CLI Globally" },

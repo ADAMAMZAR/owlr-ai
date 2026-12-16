@@ -35,6 +35,7 @@ import { registerCli } from "./cli-setup";
 import { LiveOffer } from "./live-offer";
 import { Controls } from "./controls";
 import { watchVsCodeSetting } from "./watch";
+import { createAttribution } from "./attribution-editor";
 
 /** A file preview this old no longer shows what the agent is doing. */
 const STALE_PREVIEW_MS = 3_000;
@@ -79,6 +80,7 @@ function previewMark(accent: string) {
 export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
     extensionPath = context.extensionPath;
     registerSendTo(context);
+    const recordAttribution = createAttribution(context);
     void vscode.commands.executeCommand("setContext", "owlr.active", true);
     const log = vscode.window.createOutputChannel("Owlr AI", { log: true });
     const editorColumn = (): vscode.ViewColumn | undefined => controls.editorColumn;
@@ -575,6 +577,18 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 const entry = prepared ?? await capture();
                 if (!valid()) return;
                 groups.record(group, title, source, entry);
+                if (complete) {
+                    // resolveEdits also returns display anchors for pure deletions.
+                    // Only surviving inserted/replaced lines can carry attribution.
+                    const written: [number, number][] = change.added ? lines : edits
+                        .filter(edit => edit.inserted.length > 0)
+                        .map(edit => [edit.start, edit.start + edit.inserted.length - 1]);
+                    const before = change.added ? undefined : codexEditKey(disk, edits, false, complete);
+                    recordAttribution(doc, written, {
+                        agent: source, title: title || tracker.entry(origin.agent!, origin.session!, origin.subagent)?.title
+                            || "Changes to " + path.basename(file), time: receivedAt
+                    }, before ? { before, edits } : undefined);
+                }
                 structureEdit(root, group, file, source);
                 clearPreview();
                 // The response changed this file again: the frame already shows it.
