@@ -4,7 +4,7 @@ import * as vscode from "vscode";
 import { codexHome, fileKey, owlrCommand } from "./codex-hooks";
 import { CodexConnection } from "./codex-client";
 import { CodexThread } from "./codex-origin";
-import { desktopUpdate, FileChange } from "./patch";
+import { desktopAddition, desktopUpdate, FileChange } from "./patch";
 import { isInside } from "./workspace";
 
 type DesktopItem = {
@@ -165,7 +165,8 @@ export function followDesktop(folder: vscode.WorkspaceFolder, root: string, clie
                             }
                             if (disposed || !following()) return;
                             if (!await accept(thread, file, group, titles.get(group)) || disposed || !following()) continue;
-                            emit(c.kind.type === "add" ? { path: file, added: true, hunks: [] } : desktopUpdate(file, c.diff), thread, group, item.id, titles.get(group));
+                            const change = c.kind.type === "add" ? desktopAddition(file, c.diff) : desktopUpdate(file, c.diff);
+                            if (change) emit(change, thread, group, item.id, titles.get(group));
                         }
                     }
                     cursor = pastWindow || !pending.size ? null : page.nextCursor;

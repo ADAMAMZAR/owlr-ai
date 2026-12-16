@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { realpath, readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
-import { resolveEdits, FileChange, toolChanges } from "./patch";
+import { dispatchSnapshot, FileChange, normalizeFileText, toolChanges } from "./patch";
 import { isInside, futureFile, workspaceFile } from "./workspace";
 import { codexEditKey, Replay } from "./replay";
 import { isCodexSource } from "./codex-replays";
@@ -36,6 +36,7 @@ import { LiveOffer } from "./live-offer";
 import { Controls } from "./controls";
 import { watchVsCodeSetting } from "./watch";
 import { createAttribution } from "./attribution-editor";
+import { resolveReveal } from "./change-attribution";
 
 /** A file preview this old no longer shows what the agent is doing. */
 const STALE_PREVIEW_MS = 3_000;
@@ -431,15 +432,8 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         }
         if (!origin.agent || !origin.session) return;
         const source = providerName(origin.agent);
-        if (event.kind === "snapshotEdit"
-            && typeof event.path === "string" && path.isAbsolute(event.path)
-            && typeof event.before === "string" && typeof event.text === "string") {
-            await reveal(receipt, root, [{
-                path: event.path, hunks: [], added: false,
-                expectedText: event.text.replace(/^\uFEFF/, ""), before: event.before.replace(/^\uFEFF/, "")
-            }], source, origin, origin.agent + "/" + origin.session);
-            return;
-        }
+        if (await dispatchSnapshot(event, change =>
+            reveal(receipt, root, [change], source, origin, origin.agent + "/" + origin.session))) return;
         if (event.version !== 1 || event.phase !== "finished" || event.error || event.output?.success === false
             || typeof event.cwd !== "string") return;
         const cwd = await realpath(event.cwd);
@@ -524,7 +518,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             const { doc, root } = target;
             const file = doc.uri.fsPath;
             // An open editor may still contain the pre-patch buffer when the hook fires.
-            const disk = (await readFile(file, "utf8")).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+            const disk = normalizeFileText(await readFile(file, "utf8"));
             let synced = false;
             for (let attempt = 0; attempt < 16; attempt++) {
                 if (doc.getText().replace(/\r\n/g, "\n") === disk) { synced = true; break; }
@@ -532,13 +526,11 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 await new Promise(resolve => setTimeout(resolve, 50));
             }
             if (!synced || doc.isDirty || !canReveal()) continue;
-            if (change.expectedText !== undefined && change.expectedText !== disk) continue;
-            if (change.before !== undefined && change.before.replace(/\r\n/g, "\n") === disk) continue;
+            const resolved = resolveReveal(change, disk, source);
+            if (!resolved) continue;
             const version = doc.version;
             const valid = () => canReveal() && folderMonitors.has(root) && !doc.isClosed && !doc.isDirty && doc.version === version;
-            const { ranges: lines, edits, complete } = resolveEdits(change, disk);
-            if (change.structured && (!complete || !lines.length)) continue;
-            if (source === "Codex Desktop" && !lines.length) continue;
+            const { ranges: lines, edits, complete, attribute } = resolved;
             const report = isCodexSource(source) ? {
                 source, group, id: itemId, effect: codexEditKey(disk, edits, change.added, complete)
             } : undefined;
@@ -577,18 +569,10 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 const entry = prepared ?? await capture();
                 if (!valid()) return;
                 groups.record(group, title, source, entry);
-                if (complete) {
-                    // resolveEdits also returns display anchors for pure deletions.
-                    // Only surviving inserted/replaced lines can carry attribution.
-                    const written: [number, number][] = change.added ? lines : edits
-                        .filter(edit => edit.inserted.length > 0)
-                        .map(edit => [edit.start, edit.start + edit.inserted.length - 1]);
-                    const before = change.added ? undefined : codexEditKey(disk, edits, false, complete);
-                    recordAttribution(doc, written, {
-                        agent: source, title: title || tracker.entry(origin.agent!, origin.session!, origin.subagent)?.title
-                            || "Changes to " + path.basename(file), time: receivedAt
-                    }, before ? { before, edits } : undefined);
-                }
+                attribute((written, before) => recordAttribution(doc, written, {
+                    agent: source, title: title || tracker.entry(origin.agent!, origin.session!, origin.subagent)?.title
+                        || "Changes to " + path.basename(file), time: receivedAt
+                }, before));
                 structureEdit(root, group, file, source);
                 clearPreview();
                 // The response changed this file again: the frame already shows it.

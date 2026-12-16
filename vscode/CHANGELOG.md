@@ -5,6 +5,7 @@
 ### Added
 
 - Toggle AI Blame to see gutter markers and hover details for verified edits from followed agents. Filter markers by agent independently of Live Follow.
+- `owlr status` reports Gemini CLI hook health in its own section, separate from Antigravity Desktop. It shows how many Owlr hooks are active and whether the settings are missing, disabled or unreadable.
 
 ### Changed
 

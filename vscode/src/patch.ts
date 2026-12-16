@@ -1,3 +1,5 @@
+import * as nodePath from "node:path";
+
 interface Hunk {
     start?: number;
     anchor: string;
@@ -15,6 +17,33 @@ export interface FileChange {
 }
 
 export type Lines = [number, number]; // zero-based, inclusive
+
+export function normalizeFileText(text: string) {
+    return text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+}
+
+// A completed Codex Desktop add carries the whole file in diff, not hunks.
+// Do not infer its contents from the file watcher or the current filesystem.
+export function desktopAddition(path: string, diff: unknown): FileChange | undefined {
+    if (typeof diff !== "string") return;
+    return { path, added: true, hunks: [], expectedText: normalizeFileText(diff) };
+}
+
+function snapshotChange(event: { version?: unknown; kind?: unknown; path?: unknown; before?: unknown; text?: unknown }): FileChange | undefined {
+    if (event.version !== 1 || event.kind !== "snapshotEdit"
+        || typeof event.path !== "string" || !nodePath.isAbsolute(event.path)
+        || typeof event.before !== "string" || typeof event.text !== "string") return;
+    return { path: event.path, added: false, hunks: [], before: normalizeFileText(event.before),
+        expectedText: normalizeFileText(event.text) };
+}
+
+/** Dispatch the same snapshot receipt used by the extension listener. */
+export async function dispatchSnapshot(event: Parameters<typeof snapshotChange>[0], reveal: (change: FileChange) => void | Promise<void>) {
+    const change = snapshotChange(event);
+    if (!change) return false;
+    await reveal(change);
+    return true;
+}
 
 /** Count LF separators before a UTF-16 offset without splitting the document. */
 export function countNewlines(text: string, end = text.length) {
