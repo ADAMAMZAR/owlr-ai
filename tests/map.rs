@@ -297,3 +297,126 @@ fetch('/api/second/child/late');
         ]
     );
 }
+
+#[test]
+fn maps_fastapi_declarations_but_links_only_known_application_paths() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("server.py"),
+        r#"
+from fastapi import FastAPI, APIRouter as Router
+app = FastAPI()
+router = Router(prefix="/api")
+unmounted = Router(prefix="/unmounted")
+dynamic = Router(prefix="/dynamic")
+opaque = Router(prefix="/opaque")
+parent = Router(prefix="/parent")
+child = Router(prefix="/child")
+
+"""
+@app.get('/ghost')
+def fake(): ...
+"""
+# @app.get("/comment")
+@app.get("/health")
+def health(): return True
+
+@router.get('/items/{item_id:int}')
+@router.delete('/items/{item_id}')
+async def item(item_id: int): return item_id
+
+@router.get('/unsupported/{remaining:path}')
+def fallback(remaining: str): return remaining
+
+@unmounted.get('/item')
+def unmounted_item(): return True
+
+@dynamic.get('/item')
+def dynamic_item(): return True
+
+@opaque.get('/item')
+def opaque_item(): return True
+
+@child.get('/detail')
+def detail(): return True
+
+app.include_router(
+    router, # Compose the application's prefix with the router's prefix.
+    prefix="/v1",
+)
+app.include_router(prefix="/v2", router=router)
+parent.include_router(child, prefix="/mount")
+app.include_router(parent, prefix="/outer")
+app.include_router(dynamic, prefix="/computed".upper())
+app.include_router(opaque, **{"prefix": "/opaque-mount"})
+
+@router.get('/late')
+def late(): return True
+"#,
+    )
+    .unwrap();
+    fs::create_dir(root.join("venv")).unwrap();
+    fs::write(
+        root.join("venv").join("dependency.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get('/dependency')\ndef dependency(): ...\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("client.js"),
+        "
+fetch('/health');
+fetch('/v1/api/items/4');
+fetch('/v1/api/items/4', { method: 'DELETE' });
+fetch('/v2/api/items/4');
+fetch('/outer/parent/mount/child/detail');
+fetch('/api/items/4');
+fetch('/unmounted/item');
+fetch('/dynamic/item');
+fetch('/COMPUTED/dynamic/item');
+fetch('/opaque/item');
+fetch('/opaque-mount/opaque/item');
+fetch('/v1/api/late');
+fetch('/ghost');
+fetch('/dependency');
+",
+    )
+    .unwrap();
+    let model: Value = serde_json::from_slice(&map(root, &["."])).unwrap();
+    let routes = model["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 10, "{routes:?}");
+    assert!(routes.iter().all(|route| route["file"] == "server.py"));
+    for path in [
+        "/unmounted/item",
+        "/dynamic/item",
+        "/opaque/item",
+        "/api/late",
+    ] {
+        assert!(routes.iter().any(|route| route["path"] == path), "{path}");
+    }
+    let linked: Vec<_> = model["clientCalls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| call["route"].as_str())
+        .collect();
+    assert_eq!(
+        linked,
+        [
+            Some("GET /health"),
+            Some("GET /v1/api/items/:item_id"),
+            Some("DELETE /v1/api/items/:item_id"),
+            Some("GET /v2/api/items/:item_id"),
+            Some("GET /outer/parent/mount/child/detail"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None, // Registration after include is version-dependent in FastAPI.
+            None,
+            None,
+        ]
+    );
+}
