@@ -42,7 +42,7 @@ fn main() -> ExitCode {
         }
         ["status"] => {
             return setup::report(
-                &["claude-code", "codex", "antigravity"],
+                &["claude-code", "codex", "gemini", "antigravity"],
                 setup::Mode::Inspect,
             );
         }

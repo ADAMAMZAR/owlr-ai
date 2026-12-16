@@ -266,6 +266,9 @@ change recording in open windows. Existing groups remain available. Turning
 the watch back on resumes the workspace's selected Follow mode. The terminal
 and selection bridge remain available independently. `owlr status` shows
 the two user settings and the current workspace's bridge connection.
+For Gemini CLI, it reports whether the user settings file exists and how many
+Owlr hooks are active, without creating or changing the file. The CLI respects
+`GEMINI_CLI_HOME`.
 
 Run `owlr init` in a terminal. It looks for Claude Code, Codex and Antigravity
 Desktop, and reports Antigravity IDE separately. For a missing agent, enter its executable or bin folder,

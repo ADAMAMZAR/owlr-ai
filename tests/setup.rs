@@ -6,6 +6,10 @@ use std::{
 };
 
 fn owlr(root: &Path, args: &[&str]) -> Output {
+    owlr_with_gemini_home(root, root, args)
+}
+
+fn owlr_with_gemini_home(root: &Path, gemini_home: &Path, args: &[&str]) -> Output {
     let bin = root.join("test-bin");
     fs::create_dir_all(&bin).unwrap();
     for name in ["claude", "codex"] {
@@ -24,7 +28,7 @@ fn owlr(root: &Path, args: &[&str]) -> Output {
         .env("ProgramFiles", root.join("Programs"))
         .env("ProgramFiles(x86)", root.join("Programs-x86"))
         .env("CLAUDE_CONFIG_DIR", root.join("claude"))
-        .env("GEMINI_CLI_HOME", root)
+        .env("GEMINI_CLI_HOME", gemini_home)
         .env("CODEX_HOME", root.join("codex"))
         .env("PATH", &bin)
         .output()
@@ -748,4 +752,169 @@ fn ide_alone_is_detected_without_installing_desktop_hooks() {
             .any(|l| l.contains("Antigravity Desktop") && l.contains("Not found"))
     );
     assert!(!root.join(".gemini").exists());
+}
+
+fn gemini_section(text: &str) -> &str {
+    let start = text.find("Gemini CLI").expect("Gemini CLI section");
+    let rest = &text[start..];
+    let end = rest
+        .match_indices("\n\n")
+        .nth(1)
+        .map_or(rest.len(), |(i, _)| i);
+    &rest[..end]
+}
+
+#[test]
+fn status_reports_missing_gemini_settings_without_creating_them() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let output = owlr(root, &["status"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success());
+    let section = gemini_section(&text);
+    assert!(section.contains("Missing") && section.contains("Not configured"));
+    assert!(section.contains("0/3 active"));
+    assert!(text.contains("Antigravity Desktop"));
+    assert!(!root.join(".gemini").exists());
+}
+
+#[test]
+fn status_counts_gemini_hooks_like_the_json_command_and_stays_read_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = root.join(".gemini/settings.json");
+    let empty = hook_status(root, "gemini");
+    apply(root, "gemini", &empty);
+    let bytes = fs::read(&file).unwrap();
+    let json = hook_status(root, "gemini");
+    let output = owlr(root, &["status"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success());
+    let section = gemini_section(&text);
+    let expected = format!("{}/{} active", json["active"], json["total"]);
+    assert!(section.contains(&expected) && section.contains("Configured"));
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+
+    // Partial coverage through a disabled hook name.
+    let mut settings: Value = serde_json::from_slice(&bytes).unwrap();
+    let name = settings["hooks"]["BeforeTool"][0]["hooks"][0]["name"].clone();
+    settings["hooksConfig"] = json!({"disabled": [name]});
+    fs::write(&file, settings.to_string()).unwrap();
+    let json = hook_status(root, "gemini");
+    assert_eq!(json["active"], 2);
+    let output = owlr(root, &["status"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(gemini_section(&text).contains("2/3 active"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), settings.to_string());
+}
+
+#[test]
+fn status_reports_disabled_gemini_hooks_without_enabling_them() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = root.join(".gemini/settings.json");
+    apply(root, "gemini", &hook_status(root, "gemini"));
+    let mut settings: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    settings["hooksConfig"] = json!({"enabled": false});
+    fs::write(&file, settings.to_string()).unwrap();
+    let json = hook_status(root, "gemini");
+    let output = owlr(root, &["status"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success());
+    let section = gemini_section(&text);
+    assert!(section.contains("Hooks disabled"));
+    assert!(section.contains(&format!("{}/{} active", json["active"], json["total"])));
+    assert_eq!(fs::read_to_string(&file).unwrap(), settings.to_string());
+}
+
+#[test]
+fn status_reports_malformed_gemini_settings_and_keeps_other_sections() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = root.join(".gemini/settings.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{ not json").unwrap();
+    let output = owlr(root, &["status"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(gemini_section(&text).contains("Error"));
+    assert!(errors.contains("settings.json"));
+    let section = gemini_section(&text);
+    let found = section.find("Settings file").expect("settings row");
+    assert!(section[found..].lines().next().unwrap().contains("Found"));
+    assert!(found < section.find("Global hooks").unwrap());
+    assert!(text.contains("Claude Code") && text.contains("Codex"));
+    assert!(text.contains("Antigravity Desktop"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{ not json");
+    assert!(!root.join(".gemini/.owlr-setup.lock").exists());
+}
+
+#[test]
+fn status_reads_gemini_settings_from_gemini_cli_home() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let home = root.join("home");
+    let gemini = root.join("gemini-home");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&gemini).unwrap();
+    let json = owlr_with_gemini_home(&home, &gemini, &["hooks", "--agent", "gemini", "--json"]);
+    let json: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let enabled = owlr_with_gemini_home(
+        &home,
+        &gemini,
+        &[
+            "hooks",
+            "--agent",
+            "gemini",
+            "--json",
+            "--enable",
+            json["revision"].as_str().unwrap(),
+        ],
+    );
+    assert!(enabled.status.success());
+    assert!(gemini.join(".gemini/settings.json").exists());
+    let output = owlr_with_gemini_home(&home, &gemini, &["status"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success());
+    let section = gemini_section(&text);
+    assert!(section.contains("Found") && section.contains("Configured"));
+    assert!(section.contains("3/3 active"));
+    assert!(!home.join(".gemini").exists());
+}
+
+#[test]
+fn status_reports_gemini_hooks_that_need_review_or_setup() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = root.join(".gemini/settings.json");
+    apply(root, "gemini", &hook_status(root, "gemini"));
+    let ready = fs::read_to_string(&file).unwrap();
+
+    // Same name as an Owlr hook with a different command.
+    let mut settings: Value = serde_json::from_str(&ready).unwrap();
+    settings["hooks"]["BeforeTool"][0]["hooks"][0]["command"] = json!("other");
+    fs::write(&file, settings.to_string()).unwrap();
+    assert_eq!(hook_status(root, "gemini")["action"], "review");
+    let output = owlr(root, &["status"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success());
+    assert!(gemini_section(&text).contains("Needs review"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), settings.to_string());
+
+    // Partial coverage without disabled hooks.
+    let mut settings: Value = serde_json::from_str(&ready).unwrap();
+    settings["hooks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("AfterAgent");
+    fs::write(&file, settings.to_string()).unwrap();
+    let json = hook_status(root, "gemini");
+    assert_eq!(json["active"], 2);
+    assert_eq!(json["action"], "setup");
+    let output = owlr(root, &["status"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let section = gemini_section(&text);
+    assert!(section.contains("Setup needed") && section.contains("2/3 active"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), settings.to_string());
 }
