@@ -103,8 +103,10 @@ fn relations(model: &str, target: &str, attributes: &str, out: &mut Vec<Relation
 fn list(arguments: &str, key: &str) -> Vec<String> {
     let Some(at) = arguments.find(key) else { return Vec::new() };
     let rest = &arguments[at + key.len()..];
-    let (Some(open), Some(close)) = (rest.find('['), rest.find(']')) else { return Vec::new() };
-    rest[open + 1..close].split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    let Some(open) = rest.find('[') else { return Vec::new() };
+    let inner = &rest[open + 1..];
+    let Some(close) = inner.find(']') else { return Vec::new() };
+    inner[..close].split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
 }
 
 #[cfg(test)]
@@ -152,5 +154,29 @@ model Cart {
             [Relation { from: "Cart.userId".into(), to: "User.id".into(), on_delete: Some("Cascade".into()) }]
         );
         assert_eq!(schema.tables["Cart"].columns.len(), 2);
+    }
+
+    #[test]
+    fn does_not_panic_when_closing_bracket_precedes_opening_bracket() {
+        let mut schema = Schema::default();
+        parse(
+            "schema.prisma",
+            r#"
+model User {
+  id Int @id
+}
+model Post {
+  id     Int  @id
+  userId Int
+  user   User @relation("fields: legacy]", fields: [userId], references: [id])
+}
+"#,
+            &mut schema,
+        );
+        assert_eq!(schema.tables["Post"].columns.len(), 2);
+        assert_eq!(
+            schema.relations,
+            [Relation { from: "Post.userId".into(), to: "User.id".into(), on_delete: None }]
+        );
     }
 }
