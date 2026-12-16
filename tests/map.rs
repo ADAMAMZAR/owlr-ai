@@ -160,3 +160,140 @@ fn diffs_migrations_and_ignores_unrelated_sql() {
         }])
     );
 }
+
+#[test]
+fn maps_express_and_hono_routes_and_links_client_calls() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("express.js"),
+        r#"
+const express = require('express');
+const app = express();
+const users = express.Router();
+app.use('/api', users);
+app.use('/legacy', users);
+users.get('/users/:id', byId);
+users.get('/users/me', currentUser);
+users.post('/users', auth, createUser);
+users.get('/dynamic' + suffix, byId);
+users.get('/unsupported/:id?', byId);
+const fake = new Map();
+fake.get('/bogus', handler);
+// users.get('/comment', handler);
+const message = "users.get('/string', handler)";
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("hono.ts"),
+        r#"
+import { Hono as Server } from 'hono';
+const api = new Server<{ Bindings: Record<string, string> }>().basePath('/v2');
+const items = new Server().basePath('/items');
+items
+    .delete(
+        '/:id',
+        (c) => c.json({})
+    );
+api.route('/shop', items);
+items.get('/late', ping);
+api.all('/ping', ping);
+const cyclicLeft = new Server();
+const cyclicRight = new Server();
+cyclicLeft.route('/left', cyclicRight);
+cyclicRight.route('/right', cyclicLeft);
+cyclicRight.get('/cycle', ping);
+const unknown = new Server().basePath(config.prefix);
+unknown.get('/unknown', ping);
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("client.ts"),
+        r#"
+fetch('/api/users/me');
+fetch('/legacy/users/42');
+fetch('/api/users', { method: 'POST' });
+fetch('/v2/shop/items/11', { method: 'DELETE' });
+fetch('/v2/shop/items/late');
+fetch('/v2/ping', { method: 'HEAD' });
+fetch('/v2/shop/items/11');
+"#,
+    )
+    .unwrap();
+
+    let model: Value = serde_json::from_slice(&map(root, &["."])).unwrap();
+    let routes = model["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 8, "{routes:?}");
+    let linked: Vec<_> = model["clientCalls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| call["route"].as_str())
+        .collect();
+    assert_eq!(
+        linked,
+        [
+            Some("GET /api/users/me"),
+            Some("GET /legacy/users/:id"),
+            Some("POST /api/users"),
+            Some("DELETE /v2/shop/items/:id"),
+            None,
+            Some("ALL /v2/ping"),
+            None,
+        ]
+    );
+}
+
+#[test]
+fn hono_mounts_copy_only_routes_registered_at_each_mount() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("server.ts"),
+        r#"
+import { Hono } from 'hono';
+const app = new Hono().basePath('/api');
+const middle = new Hono();
+const leaf = new Hono();
+leaf.get('/early', handler);
+app.route('/before-inner', middle);
+middle.route('/child', leaf);
+leaf.get('/late', handler);
+app.route('/first', middle);
+middle.route('/child', leaf);
+app.route('/second', middle);
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("client.ts"),
+        r#"
+fetch('/api/before-inner/child/early');
+fetch('/api/first/child/early');
+fetch('/api/first/child/late');
+fetch('/api/second/child/early');
+fetch('/api/second/child/late');
+"#,
+    )
+    .unwrap();
+
+    let model: Value = serde_json::from_slice(&map(root, &["."])).unwrap();
+    let linked: Vec<_> = model["clientCalls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| call["route"].as_str())
+        .collect();
+    assert_eq!(
+        linked,
+        [
+            None,
+            Some("GET /api/first/child/early"),
+            None,
+            Some("GET /api/second/child/early"),
+            Some("GET /api/second/child/late"),
+        ]
+    );
+}

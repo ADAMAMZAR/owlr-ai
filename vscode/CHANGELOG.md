@@ -4,6 +4,7 @@
 
 ### Added
 
+- Project Map detects static Express and Hono HTTP routes and links matching client requests.
 - `owlr status` reports Gemini CLI hook health in its own section, separate from Antigravity Desktop. It shows how many Owlr hooks are active and whether the settings are missing, disabled or unreadable.
 
 ### Changed

@@ -7,6 +7,8 @@ use super::{
     scan::{Project, is_identifier, normalize_target, path_matches, string_at},
 };
 
+mod js;
+
 const NEST_METHODS: &[(&str, &str)] = &[
     ("@Get(", "GET"),
     ("@Post(", "POST"),
@@ -23,6 +25,7 @@ const HTTP_METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD",
 pub fn scan(project: &Project, file: &str, text: &str) -> Vec<Route> {
     let mut routes = nest(file, text);
     routes.extend(next_handlers(project, file, text));
+    routes.extend(js::scan(file, text));
     routes
 }
 
