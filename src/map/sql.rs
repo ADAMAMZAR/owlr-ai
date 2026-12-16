@@ -46,14 +46,16 @@ impl Token {
 }
 
 fn tokenize(sql: &str) -> Vec<Token> {
-    let without_comments: String =
-        sql.lines().map(|line| line.split("--").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
-    let chars: Vec<char> = without_comments.chars().collect();
+    let chars: Vec<char> = sql.chars().collect();
     let mut tokens = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        if c.is_whitespace() {
+        if c == '-' && chars.get(i + 1) == Some(&'-') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c.is_whitespace() {
             i += 1;
         } else if matches!(c, '"' | '`' | '\'') || (c == '[' && chars.get(i + 1) != Some(&']')) {
             let close = if c == '[' { ']' } else { c };
@@ -197,7 +199,17 @@ impl Replay {
                 if let Some(new_name) = cursor.name()
                     && let Some(entry) = self.tables.remove(table)
                 {
-                    self.tables.insert(new_name, entry);
+                    self.tables.insert(new_name.clone(), entry);
+                    let old_prefix = format!("{table}.");
+                    for relation in &mut self.relations {
+                        if let Some(col) = relation.from.strip_prefix(&old_prefix) {
+                            relation.from = format!("{new_name}.{col}");
+                        }
+                        if let Some(col) = relation.to.strip_prefix(&old_prefix) {
+                            relation.to = format!("{new_name}.{col}");
+                        }
+                    }
+                    self.relations.sort();
                 }
                 return;
             }
@@ -474,5 +486,57 @@ ALTER TYPE "Role" ADD VALUE 'C';"#,
         assert!(is_schema_file("apps/api/prisma/migrations/0001_init/migration.sql"));
         assert!(is_schema_file("db/schema.sql"));
         assert!(!is_schema_file("scripts/seed.sql"));
+    }
+
+    #[test]
+    fn double_dash_inside_string_literal_does_not_corrupt_following_statements() {
+        let mut replay = Replay::default();
+        replay.apply(
+            "m/0001/migration.sql",
+            r#"
+CREATE TABLE "Setting" (
+    "id" INT PRIMARY KEY,
+    "placeholder" TEXT NOT NULL DEFAULT '--',
+    "label" TEXT NOT NULL
+);
+CREATE TABLE "Audit" ("id" INT PRIMARY KEY);
+"#,
+        );
+        assert_eq!(
+            columns(&replay, "Setting"),
+            [
+                ("id".into(), "INT".into(), false),
+                ("placeholder".into(), "TEXT".into(), false),
+                ("label".into(), "TEXT".into(), false),
+            ]
+        );
+        assert!(replay.tables.contains_key("Audit"));
+    }
+
+    #[test]
+    fn table_rename_updates_existing_relations() {
+        let mut replay = Replay::default();
+        replay.apply(
+            "m/0001/migration.sql",
+            r#"
+CREATE TABLE "Org" ("id" INT PRIMARY KEY);
+CREATE TABLE "User" ("id" INT PRIMARY KEY, "org_id" INT REFERENCES "Org"("id"));
+CREATE TABLE "Post" ("id" INT PRIMARY KEY, "author_id" INT REFERENCES "User"("id") ON DELETE CASCADE);
+"#,
+        );
+        replay.apply("m/0002/migration.sql", r#"ALTER TABLE "User" RENAME TO "Account";"#);
+        assert!(!replay.tables.contains_key("User"));
+        assert!(replay.tables.contains_key("Account"));
+        assert_eq!(
+            replay.relations,
+            [
+                Relation { from: "Account.org_id".into(), to: "Org.id".into(), on_delete: None },
+                Relation {
+                    from: "Post.author_id".into(),
+                    to: "Account.id".into(),
+                    on_delete: Some("Cascade".into()),
+                },
+            ]
+        );
     }
 }
