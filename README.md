@@ -155,6 +155,22 @@ The channel is bidirectional. `owlr selection` sends
 `{"kind":"selectionRequest"}`, the listener asks the editor over its stdin/stdout
 pipe, and the reply (active file + selected ranges) comes back on the socket.
 
+For example, with two cursors selecting `cart` on line 3 and `total` on line 8 of `src/checkout.ts`, `owlr selection` prints:
+
+```json
+{
+  "path": "/workspace/src/checkout.ts",
+  "ranges": [
+    { "start": { "line": 3, "column": 7 }, "end": { "line": 3, "column": 11 }, "text": "cart" },
+    { "start": { "line": 8, "column": 10 }, "end": { "line": 8, "column": 15 }, "text": "total" }
+  ]
+}
+```
+
+Lines and columns are one-based, columns count UTF-16 code units, and the `end` position is exclusive (for example, `a🦉` spans columns 1 to 4 because `🦉` is a UTF-16 surrogate pair). Callers can read `range.text` directly; if you use JavaScript's `slice` on a single line, subtract 1 from both `start.column` and `end.column`.
+
+If every selection in the active editor is empty, select some text and retry. If the active document has unsaved changes, save the file first and retry.
+
 ### Multi-root workspaces and other agents
 
 Start the agent in any local folder of the trusted VS Code workspace. A single
