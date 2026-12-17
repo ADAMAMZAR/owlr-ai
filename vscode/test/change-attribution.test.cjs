@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const Module = require("node:module");
 
-const { dispatchSnapshot, desktopAddition } = require("../out/patch");
+const { dispatchSnapshot, desktopAddition, toolChanges } = require("../out/patch");
 const { resolveReveal, snapshotLineEdits } = require("../out/change-attribution");
 
 test("snapshot aligns separated edits and rejects ambiguous duplicate lines", () => {
@@ -28,6 +28,52 @@ test("Desktop add only credits matching creation contents, not a later write or 
     assert.equal(attribute(undefined, "unknown\n"), undefined);
     assert.equal(attribute("", ""), undefined);
     assert.equal(attribute("same\n", "same"), undefined);
+});
+
+function cliChanges(...body) {
+    const command = ["*** Begin Patch", ...body, "*** End Patch", ""].join("\r\n");
+    return toolChanges("apply_patch", { command }, null);
+}
+
+function cliWritten(change, disk) {
+    let written;
+    resolveReveal(change, disk, "Codex CLI")?.attribute(lines => { written = lines; });
+    return written;
+}
+
+test("Codex CLI Add File credits the exact creation, never a later append or rewrite", () => {
+    const [change] = cliChanges("*** Add File: demo.txt", "+first");
+    assert.deepEqual(cliWritten(change, "first\n"), [[0, 0]]);
+    assert.equal(cliWritten(change, "first\nsecond\n"), undefined);
+    assert.equal(cliWritten(change, "first"), undefined);
+    assert.equal(cliWritten(change, "rewritten\n"), undefined);
+});
+
+test("Codex CLI creations preserve line endings, empty lines and whitespace, independently of neighboring hunks", () => {
+    const [first, empty, update, second] = cliChanges(
+        "*** Add File: first.txt", "+first  ", "+",
+        "*** Add File: empty.txt",
+        "*** Update File: existing.txt", "@@", "-before", "+after",
+        "*** Delete File: deleted.txt",
+        "*** Add File: second.txt", "+second");
+    assert.deepEqual(cliWritten(first, "first  \n\n"), [[0, 1]]);
+    assert.equal(cliWritten(first, "first\n\n"), undefined);
+    assert.equal(cliWritten(empty, ""), undefined);
+    assert.deepEqual(cliWritten(update, "after\n"), [[0, 0]]);
+    assert.deepEqual(cliWritten(second, "second\n"), [[0, 0]]);
+});
+
+test("Codex CLI rejects an unrecognized Add File section without dropping other files", () => {
+    const changes = cliChanges("*** Add File: bad.txt", "+first", "@@", "+second",
+        "*** Add File: good.txt", "+third");
+    assert.deepEqual(changes.map(change => change.path), ["good.txt"]);
+    assert.deepEqual(cliWritten(changes[0], "third\n"), [[0, 0]]);
+});
+
+test("Added-file hunks without a complete creation receipt never grant attribution", () => {
+    const incomplete = { path: "demo.txt", added: true,
+        hunks: [{ anchor: "", lines: ["+first"], eof: false }] };
+    assert.equal(cliWritten(incomplete, "first\nsecond\n"), undefined);
 });
 
 test("creation and Gemini snapshot use the editor event path; latest writer wins and filter only hides", async t => {

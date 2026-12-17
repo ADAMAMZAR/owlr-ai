@@ -35,7 +35,10 @@
       "owlr-sleepy": { "description": "Owlr startup owl, sleepy eyes", "default": { "fontPath": "./media/owlr.woff", "fontCharacter": "\\E017" } }
     },
     "views": { "explorer": [{ "id": "owlr.groups", "name": "Last AI Changes", "visibility": "visible", "when": "isWorkspaceTrusted && owlr.active" }] },
-    "viewsWelcome": [{ "view": "owlr.groups", "contents": "Agent edits will appear here.\n[Set Up Agents](command:owlr.setup)\n[Collect Open Tabs](command:owlr.collectTabs)" }],
+    "viewsWelcome": [
+      { "view": "owlr.groups", "when": "!owlr.groupsFiltered", "contents": "Agent edits will appear here.\n[Set Up Agents](command:owlr.setup)\n[Collect Open Tabs](command:owlr.collectTabs)" },
+      { "view": "owlr.groups", "when": "owlr.groupsFiltered", "contents": "No changes from the selected agents.\n[Show All Agents](command:owlr.clearGroupFilter)" }
+    ],
     "submenus": [{ "id": "owlr.sendToMenu", "label": "Send to" }],
     "menus": {
       "editor/context": [{ "submenu": "owlr.sendToMenu", "when": "isWorkspaceTrusted && editorHasSelection && resourceScheme == file", "group": "navigation@9" }],
@@ -52,6 +55,8 @@
       "editor/title": [{ "command": "owlr.browseGroups", "when": "isWorkspaceTrusted && owlr.active", "group": "navigation@1" }],
       "view/title": [
         { "command": "owlr.showMap", "when": "view == owlr.groups", "group": "navigation@0" },
+        { "command": "owlr.filterGroups", "when": "view == owlr.groups && !owlr.groupsFiltered", "group": "navigation" },
+        { "command": "owlr.filterGroups.active", "when": "view == owlr.groups && owlr.groupsFiltered", "group": "navigation" },
         { "command": "owlr.chooseFollow", "when": "view == owlr.groups", "group": "navigation" },
         { "command": "owlr.collectTabs", "when": "view == owlr.groups", "group": "navigation" },
         { "command": "owlr.refreshGroups", "when": "view == owlr.groups", "group": "navigation" }
@@ -67,6 +72,8 @@
         { "command": "owlr.sendTo.codexCli", "when": "false" },
         { "command": "owlr.sendTo.claudeCli", "when": "false" },
         { "command": "owlr.renameGroup", "when": "false" },
+        { "command": "owlr.filterGroups.active", "when": "false" },
+        { "command": "owlr.clearGroupFilter", "when": "owlr.groupsFiltered" },
         { "command": "owlr.installCli", "when": "owlr.hasInstaller" }
       ]
     },
@@ -87,6 +94,9 @@
       { "command": "owlr.sendTo.claudeCli", "title": "Claude Code · CLI" },
       { "command": "owlr.showMap", "title": "Show Project Map", "category": "Owlr AI", "icon": "$(type-hierarchy)", "enablement": "isWorkspaceTrusted" },
       { "command": "owlr.browseGroups", "title": "Browse Change Groups", "category": "Owlr AI", "icon": "$(layers)" },
+      { "command": "owlr.filterGroups", "category": "Owlr AI", "title": "Filter Change Groups by Agent", "icon": "$(filter)" },
+      { "command": "owlr.filterGroups.active", "category": "Owlr AI", "title": "Filter Change Groups by Agent (Active)", "icon": "$(filter-filled)" },
+      { "command": "owlr.clearGroupFilter", "category": "Owlr AI", "title": "Show Change Groups from All Agents" },
       { "command": "owlr.collectTabs", "category": "Owlr AI", "title": "Collect Open Tabs", "icon": "$(library)" },
       { "command": "owlr.refreshGroups", "category": "Owlr AI", "title": "Refresh Group Commits", "icon": "$(refresh)" },
       { "command": "owlr.renameGroup", "category": "Owlr AI", "title": "Rename Group" },

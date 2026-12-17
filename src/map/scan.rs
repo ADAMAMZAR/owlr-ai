@@ -17,6 +17,7 @@ const SKIP_DIRS: &[&str] = &[
     "coverage",
     "vendor",
     "__pycache__",
+    "venv",
 ];
 const CODE_EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 const MAX_TEXT: u64 = 1 << 20;
@@ -67,7 +68,7 @@ impl Project {
         for file in &files {
             let manifest = file == "package.json" || file.ends_with("/package.json");
             let schema = file.ends_with(".prisma") || (file.ends_with(".sql") && super::sql::is_schema_file(file));
-            if !(manifest || schema || is_code(file)) {
+            if !(manifest || schema || is_code(file) || file.ends_with(".py")) {
                 continue;
             }
             let path = root.join(file);
@@ -120,6 +121,10 @@ impl Project {
 
     pub fn code_files(&self) -> impl Iterator<Item = (&String, &String)> {
         self.texts.iter().filter(|(file, _)| is_code(file))
+    }
+
+    pub fn python_files(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.texts.iter().filter(|(file, _)| file.ends_with(".py"))
     }
 
     /// Resolves a relative import to a project file.

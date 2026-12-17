@@ -90,7 +90,8 @@ needs a window reload after a CLI change.
 If you skipped setup, choose **Install CLI Globally** in **Settings**. On
 native packages, **Check for Updates** compares your global CLI with the
 bundled version offline. Choose **Update CLI** when a newer copy is available.
-**Last AI Changes** only lists edits in your open project folders.
+**Last AI Changes** only lists edits in your open project folders. Select its
+filter icon to review the groups of one or more agents.
 
 ![owlr init finds Claude Code and Codex and installs their hooks](https://raw.githubusercontent.com/JJordan0C/owlr-ai/main/docs/init.gif)
 

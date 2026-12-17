@@ -60,9 +60,9 @@ function attributionForChange(change: FileChange, disk: string, resolved: {
     const expected = change.expectedText === undefined ? undefined : normalizeFileText(change.expectedText);
     if (!resolved.complete || (expected !== undefined && expected !== disk)) return;
     if (change.added) {
-        // Full creation receipts are needed when the event supplied no patch.
-        // Empty files have no written lines, even though VS Code renders row 0.
-        if (!disk || (expected === undefined && !change.hunks.length)) return;
+        // A matching hunk alone cannot prove that all lines were created by
+        // this event. Empty files do not have any written lines to attribute.
+        if (!disk || expected === undefined) return;
         return { written: resolved.ranges };
     }
     const old = change.before !== undefined && expected !== undefined && !change.hunks.length

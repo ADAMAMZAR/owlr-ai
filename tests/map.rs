@@ -160,3 +160,263 @@ fn diffs_migrations_and_ignores_unrelated_sql() {
         }])
     );
 }
+
+#[test]
+fn maps_express_and_hono_routes_and_links_client_calls() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("express.js"),
+        r#"
+const express = require('express');
+const app = express();
+const users = express.Router();
+app.use('/api', users);
+app.use('/legacy', users);
+users.get('/users/:id', byId);
+users.get('/users/me', currentUser);
+users.post('/users', auth, createUser);
+users.get('/dynamic' + suffix, byId);
+users.get('/unsupported/:id?', byId);
+const fake = new Map();
+fake.get('/bogus', handler);
+// users.get('/comment', handler);
+const message = "users.get('/string', handler)";
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("hono.ts"),
+        r#"
+import { Hono as Server } from 'hono';
+const api = new Server<{ Bindings: Record<string, string> }>().basePath('/v2');
+const items = new Server().basePath('/items');
+items
+    .delete(
+        '/:id',
+        (c) => c.json({})
+    );
+api.route('/shop', items);
+items.get('/late', ping);
+api.all('/ping', ping);
+const cyclicLeft = new Server();
+const cyclicRight = new Server();
+cyclicLeft.route('/left', cyclicRight);
+cyclicRight.route('/right', cyclicLeft);
+cyclicRight.get('/cycle', ping);
+const unknown = new Server().basePath(config.prefix);
+unknown.get('/unknown', ping);
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("client.ts"),
+        r#"
+fetch('/api/users/me');
+fetch('/legacy/users/42');
+fetch('/api/users', { method: 'POST' });
+fetch('/v2/shop/items/11', { method: 'DELETE' });
+fetch('/v2/shop/items/late');
+fetch('/v2/ping', { method: 'HEAD' });
+fetch('/v2/shop/items/11');
+"#,
+    )
+    .unwrap();
+
+    let model: Value = serde_json::from_slice(&map(root, &["."])).unwrap();
+    let routes = model["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 8, "{routes:?}");
+    let linked: Vec<_> = model["clientCalls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| call["route"].as_str())
+        .collect();
+    assert_eq!(
+        linked,
+        [
+            Some("GET /api/users/me"),
+            Some("GET /legacy/users/:id"),
+            Some("POST /api/users"),
+            Some("DELETE /v2/shop/items/:id"),
+            None,
+            Some("ALL /v2/ping"),
+            None,
+        ]
+    );
+}
+
+#[test]
+fn hono_mounts_copy_only_routes_registered_at_each_mount() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("server.ts"),
+        r#"
+import { Hono } from 'hono';
+const app = new Hono().basePath('/api');
+const middle = new Hono();
+const leaf = new Hono();
+leaf.get('/early', handler);
+app.route('/before-inner', middle);
+middle.route('/child', leaf);
+leaf.get('/late', handler);
+app.route('/first', middle);
+middle.route('/child', leaf);
+app.route('/second', middle);
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("client.ts"),
+        r#"
+fetch('/api/before-inner/child/early');
+fetch('/api/first/child/early');
+fetch('/api/first/child/late');
+fetch('/api/second/child/early');
+fetch('/api/second/child/late');
+"#,
+    )
+    .unwrap();
+
+    let model: Value = serde_json::from_slice(&map(root, &["."])).unwrap();
+    let linked: Vec<_> = model["clientCalls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| call["route"].as_str())
+        .collect();
+    assert_eq!(
+        linked,
+        [
+            None,
+            Some("GET /api/first/child/early"),
+            None,
+            Some("GET /api/second/child/early"),
+            Some("GET /api/second/child/late"),
+        ]
+    );
+}
+
+#[test]
+fn maps_fastapi_declarations_but_links_only_known_application_paths() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("server.py"),
+        r#"
+from fastapi import FastAPI, APIRouter as Router
+app = FastAPI()
+router = Router(prefix="/api")
+unmounted = Router(prefix="/unmounted")
+dynamic = Router(prefix="/dynamic")
+opaque = Router(prefix="/opaque")
+parent = Router(prefix="/parent")
+child = Router(prefix="/child")
+
+"""
+@app.get('/ghost')
+def fake(): ...
+"""
+# @app.get("/comment")
+@app.get("/health")
+def health(): return True
+
+@router.get('/items/{item_id:int}')
+@router.delete('/items/{item_id}')
+async def item(item_id: int): return item_id
+
+@router.get('/unsupported/{remaining:path}')
+def fallback(remaining: str): return remaining
+
+@unmounted.get('/item')
+def unmounted_item(): return True
+
+@dynamic.get('/item')
+def dynamic_item(): return True
+
+@opaque.get('/item')
+def opaque_item(): return True
+
+@child.get('/detail')
+def detail(): return True
+
+app.include_router(
+    router, # Compose the application's prefix with the router's prefix.
+    prefix="/v1",
+)
+app.include_router(prefix="/v2", router=router)
+parent.include_router(child, prefix="/mount")
+app.include_router(parent, prefix="/outer")
+app.include_router(dynamic, prefix="/computed".upper())
+app.include_router(opaque, **{"prefix": "/opaque-mount"})
+
+@router.get('/late')
+def late(): return True
+"#,
+    )
+    .unwrap();
+    fs::create_dir(root.join("venv")).unwrap();
+    fs::write(
+        root.join("venv").join("dependency.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get('/dependency')\ndef dependency(): ...\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("client.js"),
+        "
+fetch('/health');
+fetch('/v1/api/items/4');
+fetch('/v1/api/items/4', { method: 'DELETE' });
+fetch('/v2/api/items/4');
+fetch('/outer/parent/mount/child/detail');
+fetch('/api/items/4');
+fetch('/unmounted/item');
+fetch('/dynamic/item');
+fetch('/COMPUTED/dynamic/item');
+fetch('/opaque/item');
+fetch('/opaque-mount/opaque/item');
+fetch('/v1/api/late');
+fetch('/ghost');
+fetch('/dependency');
+",
+    )
+    .unwrap();
+    let model: Value = serde_json::from_slice(&map(root, &["."])).unwrap();
+    let routes = model["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 10, "{routes:?}");
+    assert!(routes.iter().all(|route| route["file"] == "server.py"));
+    for path in [
+        "/unmounted/item",
+        "/dynamic/item",
+        "/opaque/item",
+        "/api/late",
+    ] {
+        assert!(routes.iter().any(|route| route["path"] == path), "{path}");
+    }
+    let linked: Vec<_> = model["clientCalls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| call["route"].as_str())
+        .collect();
+    assert_eq!(
+        linked,
+        [
+            Some("GET /health"),
+            Some("GET /v1/api/items/:item_id"),
+            Some("DELETE /v1/api/items/:item_id"),
+            Some("GET /v2/api/items/:item_id"),
+            Some("GET /outer/parent/mount/child/detail"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None, // Registration after include is version-dependent in FastAPI.
+            None,
+            None,
+        ]
+    );
+}

@@ -111,9 +111,16 @@ export function parsePatch(patch: string): FileChange[] {
             file = undefined;
             hunk = undefined;
             if (header[1] !== "Delete") {
-                file = { path: header[2], added: header[1] === "Add", hunks: [] };
+                file = header[1] === "Add"
+                    ? { path: header[2], added: true, hunks: [], expectedText: "" }
+                    : { path: header[2], added: false, hunks: [] };
                 changes.push(file);
             }
+        } else if (file?.added) {
+            // Codex Add File writes each '+' payload followed by LF. An
+            // incomplete or unrecognized section is not a creation receipt.
+            if (!line.startsWith("+")) file.expectedText = undefined;
+            else if (file.expectedText !== undefined) file.expectedText += line.slice(1) + "\n";
         } else if (file) {
             if (line.startsWith("*** Move to: ")) {
                 file.path = line.slice("*** Move to: ".length);
@@ -131,7 +138,7 @@ export function parsePatch(patch: string): FileChange[] {
             }
         }
     }
-    return changes;
+    return changes.filter(change => !change.added || change.expectedText !== undefined);
 }
 
 export interface LineEdit { start: number; removed: string[]; inserted: string[] }

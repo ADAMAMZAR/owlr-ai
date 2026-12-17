@@ -97,10 +97,26 @@ pub fn build(root: &Path) -> Result<Model, String> {
         }
         routes.extend(found);
     }
+    let mut unmounted = Vec::new();
+    for (file, text) in project.python_files() {
+        if !indexed_files.contains(file) {
+            let found = routes::scan_fastapi(file, text);
+            if !found.mounted.is_empty() || !found.unmounted.is_empty() {
+                model.sources.insert("route-scan".to_string());
+            }
+            routes.extend(found.mounted);
+            unmounted.extend(found.unmounted);
+        }
+    }
+    routes.sort();
+    routes.dedup_by(|a, b| a.method == b.method && a.path == b.path);
+    routes::resolve_calls(&mut model.client_calls, &routes);
+    // Prefer an application endpoint over a declaration at the same path.
+    let mounted = routes.iter().map(model::Route::key).collect::<BTreeSet<_>>();
+    routes.extend(unmounted.into_iter().filter(|route| !mounted.contains(&route.key())));
     routes.sort();
     routes.dedup_by(|a, b| a.method == b.method && a.path == b.path);
     model.routes = routes;
-    routes::resolve_calls(&mut model.client_calls, &model.routes);
 
     let site = pages::pages(&project);
     if !site.pages.is_empty() {
