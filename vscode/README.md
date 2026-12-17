@@ -53,6 +53,62 @@ or run **Owlr AI: Show Controls** to open the panel beside your code.
 - **Settings** groups preferences, the shortcut to Owlr's VS Code settings
   and **Versions & updates**.
 
+For each new repository, run **Owlr AI: Scan Project** in a trusted workspace.
+Choose a single folder or **All repositories** in a multi-root workspace.
+The map shows setup and progress in the editor. An assisted workspace scan
+reviews the selected inventories and possible HTTP contracts together.
+Each folder keeps its own configuration.
+The first scan requires Codex or Claude Code. Choose an agent and model.
+Use **Review input** to inspect the initial request, follow-up instructions
+and available context before confirming. The agent may send relative paths,
+filtered documentation excerpts, dependency names, code structure, function
+and argument names and counts to its provider. Owlr proposes each folder's
+technologies and route styles with their evidence, and the agent confirms
+or corrects them. A large project is reviewed in parts, up to three requests
+each, so a thorough setup can use substantial tokens and incur charges.
+Rust checks the answers locally. Owlr reuses the saved decisions for new
+files and routes locally. For supported registration functions, the scanner
+checks the current definition and its uses before displaying the result.
+The Project view lists new folders, technologies and route styles that the
+saved decisions do not cover. **AI-Assisted Scan of changes** reviews only
+those. Only an explicit AI-Assisted Scan uses the agent again.
+
+Open **Project Map** from the Owlr AI Activity Bar icon to explore your
+workspace. Enter a component in **Architecture** to explore responsibilities
+and follow static file references to a schema. Hover or focus to see more
+links. Code and infrastructure share one map: components appear inside the
+containers that run them, next to the databases, proxies and published images
+around them. Zoom in for images, ports, responsibilities and builds. Owlr
+finds the matches in Dockerfiles, Compose files, Kubernetes manifests, Helm
+charts, GitLab pipelines and GitHub workflows. Dashed frames are possible
+matches. Use **Source** to open the corresponding line.
+Switch to **Structure** to browse folders from the same snapshot.
+Click a component or connection to inspect its evidence. Press
+Enter to explore or open a file, and Alt+Left to go back. In a multi-root
+workspace, search **Workspace** across folders or select a repository to
+compare snapshots. Dotted amber links show possible HTTP matches. In
+**Data**, choose one of the databases that Owlr found, then zoom into an area to
+read tables, collections or Redis keys with their fields and follow the arrows
+between them. Dashed arrows are guessed from a field name. Select a title for indexes, access sites and incoming references. Owlr
+never queries the database.
+Use **Open API** on a service to explore related routers. When several
+protocols are present, use **All protocols** to focus on HTTP, WebSocket
+or gRPC endpoints. Select an area
+on a large board or zoom into a URL prefix to read
+color-coded methods and handlers. Select an endpoint to follow callers and
+source references. **API info** separates local declarations from setup
+hints. Expand a repeated declaration to see its source locations, or
+open **Analysis coverage** for unresolved mounts and access checks.
+**Pages** distinguishes
+declared routes and candidate screens. Tabs follow the contents of the
+selected repository. For example, **Commands** appears when Owlr detects
+subcommands in either snapshot. In the footer, **Live Impact** follows observed
+agent activity, **Git** compares local files, staged changes or the last
+commit, and **Cleanup** highlights files worth reviewing for removal.
+Filters and personal notes stay in VS Code.
+The [Project Map guide](https://github.com/JJordan0C/owlr-ai/blob/main/docs/project-map.md)
+explains setup, file roles and providers.
+
 Choose **Typing speed** in the panel or run **Owlr AI: Set Typing Speed**.
 **Auto** types faster while there is more text to show, queued files included,
 and slows to a natural pace as it catches up. When Codex reports completion,
@@ -90,7 +146,11 @@ needs a window reload after a CLI change.
 If you skipped setup, choose **Install CLI Globally** in **Settings**. On
 native packages, **Check for Updates** compares your global CLI with the
 bundled version offline. Choose **Update CLI** when a newer copy is available.
-**Last AI Changes** only lists edits in your open project folders.
+Project Map uses the CLI bundled with the extension. With the universal
+package, update your separate CLI when you update the extension.
+
+**Last AI Changes** only lists edits in your open project folders. Select its
+filter icon to review the groups of one or more agents.
 
 ![owlr init finds Claude Code and Codex and installs their hooks](https://raw.githubusercontent.com/JJordan0C/owlr-ai/main/docs/init.gif)
 

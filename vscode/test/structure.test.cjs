@@ -4,9 +4,9 @@ const { StructureTracker, parseDiff } = require("../out/structure");
 
 /** A runner whose snapshots are the current value of `state`, and manual timers. */
 function setup() {
-    const world = { state: "s0", snapshots: 0, diffs: [] };
+    const world = { state: "s0", snapshots: 0, diffs: [], batches: [] };
     const runner = {
-        async snapshot() { world.snapshots++; return world.state; },
+        async snapshot(files) { world.snapshots++; world.batches.push(files); return world.state; },
         async diff(before, after) { world.diffs.push(before + ">" + after); return { summary: before + " to " + after, lines: ["+ table " + after] }; }
     };
     const pending = [];
@@ -16,6 +16,32 @@ function setup() {
     const tracker = new StructureTracker(runner, (group, change) => changes.push([group, change]), m => logs.push(m), 2000, timers);
     return { world, tracker, pending, changes, logs };
 }
+
+test("automatic batches reuse known files, structural changes and manual refresh force discovery", async () => {
+    const { world, tracker, pending } = setup();
+    await tracker.start();
+    tracker.changed("other.ts");
+    assert.equal(pending.length, 0);
+    tracker.edit("group", undefined, "a.ts");
+    tracker.userSave("a.ts");
+    pending.pop()();
+    await tracker.start();
+    assert.deepEqual(world.batches, [undefined, ["other.ts", "a.ts"]]);
+    tracker.changed();
+    tracker.userSave("b.ts");
+    await tracker.flush(true);
+    assert.equal(world.batches.at(-1), undefined);
+    tracker.userSave("a.ts");
+    await tracker.flush();
+    assert.equal(world.batches.at(-1), undefined);
+    tracker.dispose();
+});
+
+test("the panel shares the initial snapshot while startup is still running", async () => {
+    const { world, tracker } = setup();
+    assert.deepEqual(await Promise.all([tracker.start(), tracker.start()]), ["s0", "s0"]);
+    assert.equal(world.snapshots, 1);
+});
 
 test("a group is compared from the snapshot before its first edit to the one after its last", async () => {
     const { world, tracker, pending, changes } = setup();
@@ -74,6 +100,28 @@ test("a failing owlr disables snapshots instead of retrying", async () => {
     failing.edit("g");
     assert.equal(pending.length, 0, "a disabled tracker arms nothing");
     assert.match(logs[0], /disabled.*unknown command map/);
+});
+
+test("transient failures affect one batch and a later save restores the baseline", async () => {
+    const changes = [];
+    let pass = 0;
+    const tracker = new StructureTracker({
+        async snapshot() {
+            if (++pass === 2) throw Error("temporary read error");
+            return "s" + pass;
+        },
+        async diff(before, after) { return { summary: before + ">" + after, lines: ["+ file"] }; }
+    }, (_, change) => changes.push(change), () => {});
+    await tracker.start();
+    tracker.edit("first");
+    await tracker.flush();
+    assert.ok(changes[0].error);
+    tracker.userSave();
+    await tracker.flush();
+    tracker.edit("next");
+    await tracker.flush();
+    assert.equal(changes[1].summary, "s3>s4");
+    tracker.dispose();
 });
 
 test("diff text splits into change lines and a summary", () => {

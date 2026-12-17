@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
-const { installedCli, resolveCli, bundledInstaller } = require("../out/cli");
+const { installedCli, resolveCli, resolveMapCli, bundledInstaller } = require("../out/cli");
 const { inspectCli, discoverAgents } = require("../out/cli-status");
 const fs = require("node:fs/promises");
 const os = require("node:os");
@@ -17,6 +17,27 @@ const winBundled = path.join(ext, "bin", "owlr.exe");
 
 test("the installed CLI wins over the bundled copy, so hooks and the editor agree", () => {
     assert.equal(resolveCli(ext, host("win32", [winInstalled, winBundled])), winInstalled);
+});
+
+test("map scans use the matching bundled CLI even with an older global install", () => {
+    for (const platform of ["win32", "linux", "darwin"]) {
+        const installed = installedCli(host(platform, []));
+        const bundled = path.join(ext, "bin", platform === "win32" ? "owlr.exe" : "owlr");
+        const native = host(platform, [installed, bundled]);
+        assert.equal(resolveMapCli(ext, false, native), bundled);
+        assert.equal(resolveCli(ext, native), installed);
+        assert.equal(resolveMapCli(ext, false, host(platform, [installed])), installed);
+        assert.equal(resolveMapCli(ext, false, host(platform, [])), path.basename(bundled));
+    }
+});
+
+test("only map scans in an extension development host prefer the local Rust build", () => {
+    const debug = path.resolve(ext, "..", "target", "debug", "owlr.exe");
+    const local = host("win32", [winInstalled, debug]);
+    assert.equal(resolveMapCli(ext, true, local), debug);
+    assert.equal(resolveMapCli(ext, false, local), winInstalled);
+    assert.equal(resolveCli(ext, local), winInstalled);
+    assert.equal(resolveMapCli(ext, true, host("win32", [winInstalled])), winInstalled);
 });
 
 test("before setup the extension runs the CLI it ships with", () => {

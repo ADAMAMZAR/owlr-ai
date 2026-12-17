@@ -8,11 +8,17 @@ import type { PlaybackAgent } from "./playback";
 
 export type Agent = PlaybackAgent | "Codex Desktop";
 type Entry = { uri: string; line: number; snapshot?: Snapshot };
-type Group = { id: string; title: string; custom?: boolean; files: Entry[]; commit?: string; agent?: Agent; structure?: StructureChange };
-type StructureNode = { kind: "structure"; group: Group };
+type Group = {
+    id: string; title: string; custom?: boolean; files: Entry[]; commit?: string; agent?: Agent;
+    structures?: Record<string, StructureChange>;
+    /** Older workspace histories stored one comparison without its owning root. */
+    structure?: StructureChange;
+};
+type StructureNode = { kind: "structure"; group: Group; root: string; change: StructureChange; label: string };
 type StructureLine = { kind: "structureLine"; group: Group; text: string };
 type Node = Group | Entry | StructureNode | StructureLine;
 const stateKey = "modificationGroups.v1";
+const agentsKey = "modificationGroups.agents";
 // Workspace state is never pruned by VS Code: keep only the most recent groups.
 const maxGroups = 64;
 
@@ -22,17 +28,25 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
     private readonly groups: Group[];
     private roots: string[] = [];
     private visible: Group[] = [];
+    /** Agents whose groups the tree and the picker list. Empty lists every group. */
+    private agents: Agent[];
     private readonly subscriptions: vscode.Disposable[] = [];
     private checking?: Promise<void>;
     private readonly view: vscode.TreeView<Node>;
 
     constructor(private readonly state: vscode.Memento, private readonly editorColumn: () => vscode.ViewColumn | undefined) {
         this.groups = state.get<Group[]>(stateKey, []);
+        this.agents = state.get<Agent[]>(agentsKey, []);
         this.updateFolders();
         this.view = vscode.window.createTreeView("owlr.groups", { treeDataProvider: this, showCollapseAll: true });
+        this.showFilter();
         this.subscriptions.push(this.view, this.changes,
             vscode.commands.registerCommand("owlr.openGroupFile", (entry: Entry) => this.open(entry)),
             vscode.commands.registerCommand("owlr.browseGroups", () => this.browse()),
+            vscode.commands.registerCommand("owlr.filterGroups", () => this.chooseAgents()),
+            // The same picker behind a filled icon: the toolbar can cover the agents named in the view title.
+            vscode.commands.registerCommand("owlr.filterGroups.active", () => this.chooseAgents()),
+            vscode.commands.registerCommand("owlr.clearGroupFilter", () => this.filter([])),
             vscode.commands.registerCommand("owlr.renameGroup", async (group?: Group) => {
                 if (!group || !this.groups.includes(group)) return;
                 const title = await vscode.window.showInputBox({ title: "Group name", value: group.title });
@@ -67,6 +81,48 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
     private updateVisible() {
         this.visible = this.groups.filter(group => group.files.some(file => this.inProject(file)));
         this.changes.fire();
+    }
+    /** The groups to list. Badges, commits and the map keep using every visible group. */
+    private listed() {
+        return this.agents.length ? this.visible.filter(group => group.agent && this.agents.includes(group.agent)) : this.visible;
+    }
+    private showFilter() {
+        this.view.description = this.agents.join(", ");
+        void vscode.commands.executeCommand("setContext", "owlr.groupsFiltered", this.agents.length > 0);
+    }
+    private async filter(agents: Agent[]) {
+        this.agents = agents;
+        this.showFilter();
+        this.changes.fire();
+        await this.state.update(agentsKey, agents.length ? agents : undefined);
+    }
+    private chooseAgents() {
+        // A selected agent stays listed after its last group is gone, so it can be unticked.
+        const agents = [...new Set([...this.visible.map(group => group.agent), ...this.agents])]
+            .filter((agent): agent is Agent => !!agent).sort();
+        if (!agents.length) { void vscode.window.showInformationMessage("No agent changes recorded yet."); return; }
+        type Row = vscode.QuickPickItem & { agent?: Agent };
+        const all: Row = { label: "All agents", description: "Includes groups with no agent recorded" };
+        const rows: Row[] = agents.map(agent => ({ label: agent, agent }));
+        const picker = vscode.window.createQuickPick<Row>();
+        picker.title = "Filter Last AI Changes by agent";
+        picker.placeholder = "Select the agents to review";
+        picker.canSelectMany = true;
+        picker.items = [all, ...rows];
+        let selected: readonly Row[] = this.agents.length ? rows.filter(row => this.agents.includes(row.agent!)) : [all];
+        picker.selectedItems = selected;
+        // "All agents" and a choice of agents exclude each other: the latest tick wins.
+        picker.onDidChangeSelection(items => {
+            const mixed = items.includes(all) && items.length > 1;
+            selected = !mixed ? items : selected.includes(all) ? items.filter(row => row !== all) : [all];
+            if (mixed) picker.selectedItems = selected;
+        });
+        picker.onDidAccept(() => {
+            void this.filter(selected.flatMap(row => row.agent ?? []));
+            picker.hide();
+        });
+        picker.onDidHide(() => picker.dispose());
+        picker.show();
     }
     private save() {
         if (this.groups.length > maxGroups) this.groups.length = maxGroups;
@@ -115,54 +171,104 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
         void this.save();
         if (oldLast !== group && this.view.visible) void this.refresh();
     }
-    /** Stores what the group did to the project structure. */
-    setStructure(id: string, change: StructureChange) {
+    private structure(group: Group, root: string) {
+        const change = group.structures?.[root];
+        if (change || !group.structure || !group.files.length) return change;
+        // Never guess which folder owns a legacy comparison of a mixed group.
+        if (group.files.every(entry => {
+            const file = vscode.Uri.parse(entry.uri).fsPath;
+            return isInside(root, file) && !this.roots.some(other =>
+                other.length > root.length && isInside(root, other) && isInside(other, file));
+        })) return group.structure;
+    }
+    /** Each folder advances its own baseline even when the prompt id is shared. */
+    setStructure(id: string, change: StructureChange, root: string) {
         const group = this.groups.find(g => g.id === id);
         if (!group) return;
-        group.structure = { ...change, before: group.structure?.before ?? change.before,
-            parallel: group.structure?.parallel || change.parallel };
+        const previous = this.structure(group, root);
+        group.structures ??= {};
+        group.structures[root] = { ...change, before: previous?.before ?? change.before,
+            parallel: previous?.parallel || change.parallel };
         void this.save();
     }
     /** Groups whose structure changed, most recent first. */
-    withStructure() {
-        return this.visible.filter(g => g.structure?.before && g.structure.after && g.structure.lines?.length)
-            .map(g => ({ id: g.id, title: (g === this.visible[0] ? "(last) " : "") + g.title, summary: g.structure!.summary ?? "",
-                before: g.structure!.before, after: g.structure!.after }));
+    withStructure(root: string) {
+        return this.visible.flatMap(g => {
+            const change = this.structure(g, root);
+            if (!change?.before || !change.after || !change.lines?.length) return [];
+            return [{ id: g.id, title: (g === this.visible[0] ? "(last) " : "") + g.title,
+                summary: change.summary ?? "", before: change.before, after: change.after }];
+        });
     }
-    structureBefore(id: string) { return this.groups.find(g => g.id === id)?.structure?.before; }
+    matchedCommit(id: string) {
+        return this.visible.find(g => g.id === id)?.commit;
+    }
+    structureBefore(id: string, root: string) {
+        const group = this.groups.find(g => g.id === id);
+        return group && this.structure(group, root)?.before;
+    }
     /** Snapshot ids any kept group still compares. */
-    snapshots() {
-        return new Set(this.groups.flatMap(g => [g.structure?.before, g.structure?.after]).filter((id): id is string => !!id));
+    snapshots(root: string) {
+        const keep = new Set<string>();
+        for (const group of this.groups) {
+            const change = this.structure(group, root);
+            if (change?.before) keep.add(change.before);
+            if (change?.after) keep.add(change.after);
+        }
+        return keep;
+    }
+    private structureNodes(group: Group): StructureNode[] {
+        return [...new Set(this.roots)].flatMap(root => {
+            const change = this.structure(group, root);
+            if (!change?.lines?.length && !change?.error) return [];
+            const label = (vscode.workspace.workspaceFolders?.length ?? 0) > 1
+                ? "Structure · " + (vscode.workspace.workspaceFolders?.find(f => f.uri.fsPath === root)?.name ?? path.basename(root))
+                : "Structure";
+            return [{ kind: "structure" as const, group, root, change, label }];
+        });
     }
     private visibleFiles(group: Group) {
         return group.files.filter(file => this.inProject(file));
     }
     getChildren(node?: Node): Node[] {
-        if (!node) return this.visible;
+        if (!node) return this.listed();
         if ("files" in node) {
             const files = this.visibleFiles(node);
-            return files.length && hasStructure(node) ? [{ kind: "structure", group: node }, ...files] : files;
+            return files.length ? [...this.structureNodes(node), ...files] : files;
         }
         if ("kind" in node && node.kind === "structure") {
-            return (node.group.structure?.lines ?? []).map(text => ({ kind: "structureLine", group: node.group, text }));
+            return (node.change.lines ?? []).map(text => ({ kind: "structureLine", group: node.group, text }));
         }
         return [];
+    }
+    private describe(group: Group) {
+        const count = this.visibleFiles(group).length;
+        const files = `${count} ${count === 1 ? "file" : "files"}`;
+        return group.agent ? `${group.agent} · ${files}` : files;
     }
     private label(group: Group) {
         const badge = group === this.visible[0] ? "(last) " : group.commit ? "(" + group.commit.slice(0, 8) + ") " : "";
         return badge + group.title;
     }
     private browse() {
-        type Row = vscode.QuickPickItem & { node: Node };
+        // The row without a node clears the filter.
+        type Row = vscode.QuickPickItem & { node?: Node };
         const picker = vscode.window.createQuickPick<Row>();
         const expanded = new Set<string>();
         const render = () => {
-            picker.placeholder = this.visible.length ? "Expand a group or open a file" : "No changes recorded yet";
-            picker.items = this.visible.flatMap(group => {
+            const groups = this.listed(), agents = this.agents.join(", ");
+            picker.title = agents ? "Owlr AI · " + agents : "Owlr AI";
+            picker.placeholder = groups.length ? "Expand a group or open a file"
+                : agents ? "No changes from " + agents : "No changes recorded yet";
+            if (!groups.length && agents) {
+                picker.items = [{ label: "$(clear-all) Show all agents", alwaysShow: true }];
+                return;
+            }
+            picker.items = groups.flatMap(group => {
                 const open = expanded.has(group.id);
                 const rows: Row[] = [{
                     label: (open ? "$(chevron-down) " : "$(chevron-right) ") + this.label(group),
-                    description: group.agent, node: group
+                    description: this.describe(group), node: group
                 }];
                 if (open) for (const file of group.files.filter(f => this.inProject(f))) rows.push({
                     label: "    $(file) " + vscode.workspace.asRelativePath(vscode.Uri.parse(file.uri)), node: file
@@ -170,11 +276,12 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
                 return rows;
             });
         };
-        picker.title = "Owlr AI";
         const refresh = this.onDidChangeTreeData(render);
         picker.onDidAccept(() => {
-            const node = picker.selectedItems[0]?.node;
-            if (!node) return;
+            const row = picker.selectedItems[0];
+            if (!row) return;
+            const node = row.node;
+            if (!node) { picker.value = ""; void this.filter([]); return; }
             if ("files" in node) {
                 if (expanded.has(node.id)) expanded.delete(node.id);
                 else expanded.add(node.id);
@@ -196,13 +303,12 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
         if ("files" in node) {
             const item = new vscode.TreeItem(this.label(node), vscode.TreeItemCollapsibleState.Collapsed);
             item.id = node.id;
-            item.iconPath = new vscode.ThemeIcon(severe(node) ? "warning" : "folder");
+            const changes = this.structureNodes(node);
+            item.iconPath = new vscode.ThemeIcon(changes.some(n => severe(n.change)) ? "warning" : "folder");
             item.contextValue = "owlrGroup";
-            const count = this.visibleFiles(node).length;
-            const files = `${count} ${count === 1 ? "file" : "files"}`;
-            item.description = node.agent ? `${node.agent} · ${files}` : files;
+            item.description = this.describe(node);
             item.tooltip = node.title + (node.agent ? "\n" + node.agent : "") + (node.commit ? "\n" + node.commit : "")
-                + (hasStructure(node) ? "\nStructure: " + (node.structure!.error ?? node.structure!.summary) : "");
+                + changes.map(n => "\n" + n.label + ": " + (n.change.error ?? n.change.summary ?? "")).join("");
             return item;
         }
         const uri = vscode.Uri.parse(node.uri);
@@ -237,25 +343,24 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
         this.groups.unshift({ id, title: title.trim(), files });
         await this.save();
         await vscode.window.tabGroups.close(chosen.map(p => p.tab).filter(tab => !tab.isDirty && !tab.isPinned), true);
+        // A collected group has no agent, so an active filter would hide the tabs that just closed.
+        if (!this.agents.length) return;
+        const show = "Show All Agents";
+        if (await vscode.window.showInformationMessage(`The agent filter hides "${title.trim()}".`, show) === show) await this.filter([]);
     }
     dispose() { this.subscriptions.forEach(s => s.dispose()); }
 }
 
-function hasStructure(group: Group) {
-    const change = group.structure;
-    return !!change && (!!change.lines?.length || !!change.error);
-}
-
 /** A high-severity finding appeared, such as a page that queries the database. */
-function severe(group: Group) {
-    return !!group.structure?.lines?.some(line => line.startsWith("+") && line.includes("[high]"));
+function severe(change: StructureChange) {
+    return !!change.lines?.some(line => line.startsWith("+") && line.includes("[high]"));
 }
 
 function structureItem(node: StructureNode | StructureLine): vscode.TreeItem {
-    const change = node.group.structure!;
     if (node.kind === "structure") {
-        const item = new vscode.TreeItem("Structure", vscode.TreeItemCollapsibleState.Collapsed);
-        item.id = node.group.id + "#structure";
+        const { change } = node;
+        const item = new vscode.TreeItem(node.label, vscode.TreeItemCollapsibleState.Collapsed);
+        item.id = JSON.stringify([node.group.id, "structure", node.root]);
         item.description = change.error ?? change.summary;
         item.iconPath = new vscode.ThemeIcon("type-hierarchy");
         item.tooltip = (change.error ?? change.summary ?? "") + (change.parallel

@@ -124,7 +124,7 @@ test("Desktop replays each selected worker's edit to a shared file once", { time
     for (const selection of [{ agent: "codex", session: "s" }, { agent: "codex", session: "s", subagent: "b" }]) {
         const owner = selection.subagent ? sibling : root;
         const file = path.join(owner, "shared.rs");
-        const edits = [];
+        const edits = [], recorded = [];
         let finish;
         const complete = new Promise(resolve => { finish = resolve; });
         const errors = [];
@@ -149,7 +149,8 @@ test("Desktop replays each selected worker's edit to a shared file once", { time
         const other = followDesktop(folders[owner === root ? 1 : 0], owner === root ? sibling : root, client, () => true, () => true,
             () => edits.push(["wrong folder"]), message => errors.push(message));
         const desktop = followDesktop(folders[owner === root ? 0 : 1], owner, client, () => true, thread => tracker.accept(origins.fromThread(thread)),
-            (_change, thread, group, itemId) => edits.push([thread.id, group, itemId]), message => { errors.push(message); finish(); }, () => children);
+            (_change, thread, group, itemId) => edits.push([thread.id, group, itemId]), message => { errors.push(message); finish(); }, () => children,
+            (_change, thread, group) => recorded.push([thread.id, group]));
         try {
             changed({ scheme: "file", fsPath: file });
             await complete;
@@ -157,6 +158,8 @@ test("Desktop replays each selected worker's edit to a shared file once", { time
             await new Promise(resolve => setTimeout(resolve, 100));
             assert.deepEqual(errors, []);
             assert.deepEqual(edits, selection.subagent ? [["b", "b/b-turn", "edit"]] : [["a", "a/a-turn", "edit"], ["b", "b/b-turn", "edit"]]);
+            // Live Impact records the edits that this window does not follow.
+            assert.deepEqual(recorded, [["a", "a/a-turn"], ["b", "b/b-turn"]]);
         } finally { desktop.dispose(); other.dispose(); }
     }
 });

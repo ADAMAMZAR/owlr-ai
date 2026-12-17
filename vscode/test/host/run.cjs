@@ -22,23 +22,30 @@ function editor() {
 
 const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "owlr-")));
 const at = (...parts) => path.join(dir, ...parts);
+const demo = process.argv.includes("--demo-map");
+const map = demo || process.argv.includes("--map");
 for (const folder of ["cargo/bin", "user/User", "workspace", "home"]) fs.mkdirSync(at(folder), { recursive: true });
 fs.copyFileSync(cli, at("cargo/bin", exe));
 fs.writeFileSync(at("user/User/settings.json"), JSON.stringify({
+    // The live fixtures stream LF, including new files with no disk EOL to inherit.
+    ...(!map && { "files.eol": "\n" }),
     "owlr.defaultFollow": "auto", "owlr.structureSnapshots": false, "workbench.startupEditor": "none",
     "telemetry.telemetryLevel": "off", "update.mode": "none", "extensions.autoCheckUpdates": false
 }));
 const env = { ...process.env, HOME: at("home"), USERPROFILE: at("home"), CARGO_HOME: at("cargo"),
     CODEX_HOME: at("home/.codex"), CLAUDE_CONFIG_DIR: at("home/.claude"), OWLR_TEST_LOG: at("result.log") };
 for (const name of Object.keys(env)) if (/^(ELECTRON_|VSCODE_|CLAUDE_CODE|OWLR_PORT)/.test(name)) delete env[name];
-const child = spawn(editor(), [at("workspace"), "--extensionDevelopmentPath=" + extension,
-    "--extensionTestsPath=" + path.join(__dirname, "live.cjs"), "--user-data-dir=" + at("user"), "--extensions-dir=" + at("extensions"),
-    "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--use-inmemory-secretstorage"], { env, stdio: "ignore" });
-const deadline = setTimeout(() => child.kill(), 180_000);
+const workspace = map ? require("./map-fixture.cjs").create(at) : at("workspace");
+const tests = demo ? [] : ["--extensionTestsPath=" + path.join(__dirname, map ? "map.cjs" : "live.cjs"), "--disable-workspace-trust"];
+if (demo) console.log("Open Owlr AI: Show Project Map in the temporary VS Code window. Closing the window removes the demo.");
+const child = spawn(editor(), [workspace, "--extensionDevelopmentPath=" + extension, ...tests,
+    "--user-data-dir=" + at("user"), "--extensions-dir=" + at("extensions"),
+    "--skip-welcome", "--skip-release-notes", "--use-inmemory-secretstorage"], { env, stdio: "ignore" });
+const deadline = demo ? undefined : setTimeout(() => child.kill(), 180_000);
 child.on("exit", code => {
     clearTimeout(deadline);
     const log = fs.existsSync(at("result.log")) ? fs.readFileSync(at("result.log"), "utf8") : "VS Code did not run the tests.\n";
-    process.stdout.write(log);
+    if (!demo) process.stdout.write(log);
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    process.exitCode = code === 0 && /^done$/m.test(log) ? 0 : 1;
+    process.exitCode = code === 0 && (demo || /^done$/m.test(log)) ? 0 : 1;
 });

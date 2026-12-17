@@ -121,6 +121,10 @@ impl Agent {
     }
 
     pub fn discover(self) -> Option<PathBuf> {
+        self.discover_matching(|_| true)
+    }
+
+    pub(super) fn discover_matching(self, accept: impl Fn(&Path) -> bool) -> Option<PathBuf> {
         let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
             .filter(|p| p.is_absolute())
             .collect();
@@ -201,7 +205,7 @@ impl Agent {
                 dirs.extend(subdirectories(&version).map(|build| build.join(CLAUDE_APP)));
             }
         }
-        if let Some(path) = dirs.iter().find_map(|dir| self.at(dir)) {
+        if let Some(path) = dirs.iter().filter_map(|dir| self.at(dir)).find(|path| accept(path)) {
             return Some(path);
         }
         #[cfg(windows)]
@@ -215,7 +219,7 @@ impl Agent {
                 .output().ok()?;
             let location = std::str::from_utf8(&output.stdout).ok()?.trim();
             if output.status.success() && Path::new(location).is_absolute() {
-                return self.at(&Path::new(location).join("app/resources"));
+                return self.at(&Path::new(location).join("app/resources")).filter(|path| accept(path));
             }
         }
         None

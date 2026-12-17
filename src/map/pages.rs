@@ -18,8 +18,8 @@ pub struct Site {
 /// Finds the pages of every package that depends on `next`.
 pub fn pages(project: &Project) -> Site {
     let mut site = Site { pages: Vec::new(), layouts: BTreeMap::new() };
-    for package in project.packages.iter().filter(|p| p.next) {
-        for file in &project.files {
+    for file in &project.files {
+        if let Some(package) = project.package_of(file).filter(|p| p.next) {
             let Some(rest) = package.relative(file) else { continue };
             let rest = rest.strip_prefix("src/").unwrap_or(rest);
             if let Some(inside) = rest.strip_prefix("app/") {
@@ -30,7 +30,7 @@ pub fn pages(project: &Project) -> Site {
                 }
                 let path = app_path(dir);
                 match stem {
-                    "page" => site.pages.push(Page { path, file: file.clone() }),
+                    "page" => site.pages.push(Page { path, file: file.clone(), package: package.dir.clone(), declaration: None, registration: false }),
                     "layout" => {
                         let name = if path == "/" { "layout".to_string() } else { format!("layout {path}") };
                         site.layouts.insert(file.clone(), name);
@@ -51,7 +51,7 @@ pub fn pages(project: &Project) -> Site {
                     continue;
                 }
                 let stem = stem.strip_suffix("/index").unwrap_or(if stem == "index" { "" } else { stem });
-                site.pages.push(Page { path: format!("/{stem}"), file: file.clone() });
+                site.pages.push(Page { path: format!("/{stem}"), file: file.clone(), package: package.dir.clone(), declaration: None, registration: false });
             }
         }
     }
@@ -74,22 +74,32 @@ pub fn app_path(dir: &str) -> String {
 pub fn navigation(project: &Project, imports: &Imports, site: &Site) -> Vec<Navigation> {
     if site.pages.is_empty() { return Vec::new(); }
     let page_of: BTreeMap<&str, &str> = site.pages.iter().map(|p| (p.file.as_str(), p.path.as_str())).collect();
-    let mut by_specificity: Vec<&Page> = site.pages.iter().collect();
-    by_specificity.sort_by_key(|p| p.path.matches('[').count());
+    let mut destinations: BTreeMap<&str, Vec<&Page>> = BTreeMap::new();
+    for page in &site.pages {
+        destinations.entry(&page.package).or_default().push(page);
+    }
+    for pages in destinations.values_mut() {
+        pages.sort_by_key(|p| p.path.matches('[').count());
+    }
     let mut edges = BTreeMap::new();
     for (file, text) in project.code_files() {
         for (offset, raw) in links(text) {
             let Some(target) = normalize_target(raw) else { continue };
-            let Some(to) = by_specificity.iter().find(|p| path_matches(&p.path, &target)) else { continue };
             let symbol = enclosing_symbol(text, offset);
             let mut froms = BTreeSet::new();
             sources(project, imports, &page_of, &site.layouts, file, symbol, 0, &mut BTreeSet::new(), &mut froms);
-            for from in froms {
-                edges.entry((from, to.path.clone())).or_insert_with(|| file.clone());
+            // A shared component can render under different applications. Resolve
+            // its relative links in the application of each rendering page.
+            for source in froms {
+                let Some(package) = project.package_of(&source) else { continue };
+                let Some(pages) = destinations.get(package.dir.as_str()) else { continue };
+                let Some(to) = pages.iter().find(|p| path_matches(&p.path, &target)) else { continue };
+                let from = page_of.get(source.as_str()).copied().unwrap_or_else(|| &site.layouts[&source]);
+                edges.entry((package.dir.clone(), from.to_owned(), to.path.clone())).or_insert_with(|| file.clone());
             }
         }
     }
-    edges.into_iter().map(|((from, to), via)| Navigation { from, to, via }).collect()
+    edges.into_iter().map(|((package, from, to), via)| Navigation { package, from, to, via }).collect()
 }
 
 /// The pages or layouts that render `symbol` (or, without a symbol, anything)
@@ -106,12 +116,8 @@ fn sources(
     seen: &mut BTreeSet<String>,
     out: &mut BTreeSet<String>,
 ) {
-    if let Some(page) = page_of.get(file) {
-        out.insert((*page).to_string());
-        return;
-    }
-    if let Some(layout) = layouts.get(file) {
-        out.insert(layout.clone());
+    if page_of.contains_key(file) || layouts.contains_key(file) {
+        out.insert(file.to_owned());
         return;
     }
     if depth > 6 || !seen.insert(format!("{file}#{symbol:?}")) {

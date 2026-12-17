@@ -19,6 +19,7 @@
   "main": "./out/startup.js",
   "activationEvents": ["*", "onWebviewPanel:owlr.controls"],
   "contributes": {
+    "jsonValidation": [{ "fileMatch": "**/.owlr/project.json", "url": "./media/project.schema.json" }],
     "colors": [
       { "id": "owlr.codexTerminal", "description": "Codex terminal tab icon", "defaults": { "dark": "#559DFF", "light": "#1559A6", "highContrast": "#8DBFFF", "highContrastLight": "#114780" } },
       { "id": "owlr.claudeTerminal", "description": "Claude Code terminal tab icon", "defaults": { "dark": "#F29455", "light": "#A04713", "highContrast": "#FFB275", "highContrastLight": "#803508" } }
@@ -34,11 +35,21 @@
       "owlr-blink": { "description": "Owlr startup owl, closed eyes", "default": { "fontPath": "./media/owlr.woff", "fontCharacter": "\\E016" } },
       "owlr-sleepy": { "description": "Owlr startup owl, sleepy eyes", "default": { "fontPath": "./media/owlr.woff", "fontCharacter": "\\E017" } }
     },
-    "views": { "explorer": [{ "id": "owlr.groups", "name": "Last AI Changes", "visibility": "visible", "when": "isWorkspaceTrusted && owlr.active" }] },
-    "viewsWelcome": [{ "view": "owlr.groups", "contents": "Agent edits will appear here.\n[Set Up Agents](command:owlr.setup)\n[Collect Open Tabs](command:owlr.collectTabs)" }],
+    "viewsContainers": { "activitybar": [{ "id": "owlr", "title": "Owlr AI", "icon": "media/map-owl.svg" }] },
+    "views": {
+      "owlr": [{ "id": "owlr.project", "name": "Project Map", "when": "isWorkspaceTrusted && owlr.active" }],
+      "explorer": [{ "id": "owlr.groups", "name": "Last AI Changes", "visibility": "visible", "when": "isWorkspaceTrusted && owlr.active" }]
+    },
+    "viewsWelcome": [
+      { "view": "owlr.groups", "when": "!owlr.groupsFiltered", "contents": "Agent edits will appear here.\n[Set Up Agents](command:owlr.setup)\n[Collect Open Tabs](command:owlr.collectTabs)" },
+      { "view": "owlr.groups", "when": "owlr.groupsFiltered", "contents": "No changes from the selected agents.\n[Show All Agents](command:owlr.clearGroupFilter)" }
+    ],
     "submenus": [{ "id": "owlr.sendToMenu", "label": "Send to" }],
     "menus": {
-      "editor/context": [{ "submenu": "owlr.sendToMenu", "when": "isWorkspaceTrusted && editorHasSelection && resourceScheme == file", "group": "navigation@9" }],
+      "editor/context": [
+        { "command": "owlr.revealInMap", "when": "isWorkspaceTrusted && resourceScheme == file", "group": "navigation@8" },
+        { "submenu": "owlr.sendToMenu", "when": "isWorkspaceTrusted && editorHasSelection && resourceScheme == file", "group": "navigation@9" }
+      ],
       "owlr.sendToMenu": [
         { "command": "owlr.sendTo.codex", "when": "owlr.sendTo.codex", "group": "1_ide@1" },
         { "command": "owlr.sendTo.claude", "when": "owlr.sendTo.claude", "group": "1_ide@2" },
@@ -51,7 +62,11 @@
       ],
       "editor/title": [{ "command": "owlr.browseGroups", "when": "isWorkspaceTrusted && owlr.active", "group": "navigation@1" }],
       "view/title": [
+        { "command": "owlr.showMap", "when": "view == owlr.project", "group": "navigation@0" },
+        { "command": "owlr.scanProject", "when": "view == owlr.project", "group": "navigation@1" },
         { "command": "owlr.showMap", "when": "view == owlr.groups", "group": "navigation@0" },
+        { "command": "owlr.filterGroups", "when": "view == owlr.groups && !owlr.groupsFiltered", "group": "navigation" },
+        { "command": "owlr.filterGroups.active", "when": "view == owlr.groups && owlr.groupsFiltered", "group": "navigation" },
         { "command": "owlr.chooseFollow", "when": "view == owlr.groups", "group": "navigation" },
         { "command": "owlr.collectTabs", "when": "view == owlr.groups", "group": "navigation" },
         { "command": "owlr.refreshGroups", "when": "view == owlr.groups", "group": "navigation" }
@@ -67,6 +82,8 @@
         { "command": "owlr.sendTo.codexCli", "when": "false" },
         { "command": "owlr.sendTo.claudeCli", "when": "false" },
         { "command": "owlr.renameGroup", "when": "false" },
+        { "command": "owlr.filterGroups.active", "when": "false" },
+        { "command": "owlr.clearGroupFilter", "when": "owlr.groupsFiltered" },
         { "command": "owlr.installCli", "when": "owlr.hasInstaller" }
       ]
     },
@@ -84,7 +101,12 @@
       { "command": "owlr.sendTo.codexCli", "title": "Codex · CLI" },
       { "command": "owlr.sendTo.claudeCli", "title": "Claude Code · CLI" },
       { "command": "owlr.showMap", "title": "Show Project Map", "category": "Owlr AI", "icon": "$(type-hierarchy)", "enablement": "isWorkspaceTrusted" },
+      { "command": "owlr.scanProject", "title": "Scan Project", "category": "Owlr AI", "icon": "$(search)", "enablement": "isWorkspaceTrusted && workspaceFolderCount > 0" },
+      { "command": "owlr.revealInMap", "title": "Reveal File in Project Map", "category": "Owlr AI", "enablement": "isWorkspaceTrusted && resourceScheme == file" },
       { "command": "owlr.browseGroups", "title": "Browse Change Groups", "category": "Owlr AI", "icon": "$(layers)" },
+      { "command": "owlr.filterGroups", "category": "Owlr AI", "title": "Filter Change Groups by Agent", "icon": "$(filter)" },
+      { "command": "owlr.filterGroups.active", "category": "Owlr AI", "title": "Filter Change Groups by Agent (Active)", "icon": "$(filter-filled)" },
+      { "command": "owlr.clearGroupFilter", "category": "Owlr AI", "title": "Show Change Groups from All Agents" },
       { "command": "owlr.collectTabs", "category": "Owlr AI", "title": "Collect Open Tabs", "icon": "$(library)" },
       { "command": "owlr.refreshGroups", "category": "Owlr AI", "title": "Refresh Group Commits", "icon": "$(refresh)" },
       { "command": "owlr.renameGroup", "category": "Owlr AI", "title": "Rename Group" },
@@ -124,7 +146,7 @@
         },
     "owlr.structureSnapshots": {
           "type": "boolean", "default": true, "scope": "resource",
-          "description": "After each prompt, run `owlr map` in the background and show what the change group did to the project structure (tables, routes, pages, module dependencies). It runs in the editor only and adds nothing to the agent's context. Applies when the folder's listener starts."
+          "description": "After the first AI-Assisted Scan, take local snapshots on startup, saves and agent edits. Show structural changes for each prompt. Automatic scans never invoke an agent."
         }
       }
     }
@@ -133,6 +155,8 @@
     "build": "tsc -p . && node scripts/build-info.cjs",
     "test": "npm run build && node --test test/*.test.cjs",
     "test:host": "npm run build && node test/host/run.cjs",
+    "test:host:map": "npm run build && node test/host/run.cjs --map",
+    "demo:map": "npm run build && node test/host/run.cjs --demo-map",
     "vscode:prepublish": "npm run build"
   },
   "devDependencies": {

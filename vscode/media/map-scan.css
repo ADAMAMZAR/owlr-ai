@@ -1,0 +1,39 @@
+#scan-dialog {
+    width: min(560px, 94vw); max-height: 88vh; margin: auto; padding: 0;
+    border: 1px solid var(--border); border-radius: 10px; color: var(--text);
+    background: var(--box); box-shadow: 0 12px 40px #0005;
+}
+#scan-dialog[open] { display: flex; flex-direction: column; }
+#scan-dialog::backdrop { background: color-mix(in srgb, var(--canvas) 66%, transparent); }
+#scan-dialog[data-kind="preview"] { width: min(840px, 94vw); }
+#scan-dialog .scan-top, #scan-dialog .scan-progress, #scan-dialog .scan-actions {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+#scan-dialog .scan-top { padding: 16px 21px 0; font-size: 11px; color: var(--accent); text-transform: uppercase; letter-spacing: .08em; }
+#scan-dialog h2 { font-size: 17px; font-weight: 600; margin: 12px 21px; overflow-wrap: anywhere; }
+#scan-dialog h2:focus { outline: none; }
+#scan-dialog .scan-body { min-height: 0; overflow: auto; padding: 2px 21px 18px; }
+#scan-dialog p, #scan-dialog pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+#scan-dialog p { color: var(--muted); }
+#scan-dialog pre { background: var(--canvas); padding: 14px; font: 12px/1.5 var(--vscode-editor-font-family, monospace); user-select: text; }
+#scan-dialog input { display: block; width: 100%; padding: 8px; background: var(--canvas); border: 1px solid var(--border); margin-top: 12px; }
+#scan-dialog .scan-choices { display: grid; gap: 7px; padding: 3px; margin: 9px -3px 0; }
+#scan-dialog button { border-radius: 5px; padding: 7px 12px; border: 1px solid var(--line); }
+#scan-dialog .scan-choice { display: grid; text-align: left; justify-content: stretch; gap: 4px; padding: 11px 32px 11px 13px; overflow-wrap: anywhere; position: relative; }
+#scan-dialog .scan-choice::after { position: absolute; right: 12px; top: calc(50% - 12px); content: "›"; font-size: 18px; color: var(--accent); }
+#scan-dialog .scan-choice:hover, #scan-dialog .scan-choice:focus-visible { background: color-mix(in srgb, var(--accent) 10%, transparent); border-color: var(--accent); }
+#scan-dialog small, #scan-dialog .scan-previous { font-size: 12px; color: var(--muted); }
+#scan-dialog .scan-actions { justify-content: flex-end; padding: 12px 21px; background: var(--bar); border-top: 1px solid var(--line); }
+#scan-dialog .scan-primary { background: var(--vscode-button-background, #1266a4); color: var(--vscode-button-foreground, white); }
+#scan-dialog .scan-primary:hover { background: var(--vscode-button-hoverBackground, #025482); }
+#scan-dialog .scan-progress, #scan-dialog .scan-previous { padding: 7px 0; overflow-wrap: anywhere; }
+#scan-dialog .scan-progress { color: var(--accent); margin-top: 10px; border-top: 1px solid var(--line); }
+#scan-dialog time { font-variant-numeric: tabular-nums; }
+#scan-dialog[data-kind="error"] h2 { color: var(--vscode-errorForeground, var(--removed)); }
+#map-loading, #scan-resume {
+    position: absolute; z-index: 4; left: 50%; top: 14px; transform: translateX(-50%);
+    max-width: 90%; padding: 8px 14px; border: 1px solid var(--line); border-radius: 6px;
+    color: var(--accent); background: var(--box); box-shadow: 0 3px 12px #0002; overflow-wrap: anywhere;
+}
+#map-loading { pointer-events: none; }
+main:has(#scan-resume:not([hidden])) #map-loading { display: none; }

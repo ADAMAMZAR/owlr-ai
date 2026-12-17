@@ -11,6 +11,18 @@ pub mod wizard;
 use crate::ui;
 use std::{env, fs, io, process::ExitCode};
 
+/// Project Map only supports native, non-interactive CLI entry points.
+/// Never dispatch a shell shim or a path from a project configuration.
+pub(crate) fn map_agent(id: &str) -> Option<std::path::PathBuf> {
+    if !matches!(id, "codex" | "claude-code") {
+        return None;
+    }
+    discovery::AGENTS.into_iter().find(|agent| agent.id == id)?.discover_matching(|exe| {
+        exe.is_absolute() && (!cfg!(windows) ||
+            exe.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+    })
+}
+
 /// Read-only discovery for the editor. Do not inspect hooks or start agent clients.
 /// `desktop` lists the detected agents whose executable comes from a desktop app.
 pub fn detected_agents() -> serde_json::Value {
@@ -111,9 +123,60 @@ fn settings_dir(variable: &str, fallback: &str) -> io::Result<std::path::PathBuf
         .ok_or_else(|| io::Error::other("missing agent configuration directory"))
 }
 
+fn gemini_report() -> io::Result<()> {
+    ui::section(discovery::GEMINI.name);
+    match panel::gemini_health() {
+        Ok(health) => {
+            let ready = health.active == health.total;
+            let label = if ready {
+                "Configured"
+            } else if !health.exists {
+                "Not configured"
+            } else {
+                match health.action {
+                    Some("global") => "Hooks disabled",
+                    Some("review") => "Needs review",
+                    _ => "Setup needed",
+                }
+            };
+            ui::row(
+                "Settings file",
+                if health.exists { "Found" } else { "Missing" },
+                health.exists,
+            );
+            ui::row(
+                "Global hooks",
+                &format!("{label} ({}/{} active)", health.active, health.total),
+                ready,
+            );
+            Ok(())
+        }
+        Err(error) => {
+            // The path is not known if the home directory is missing.
+            let path = panel::gemini_path();
+            if let Some(exists) = path.as_ref().ok().and_then(|p| p.try_exists().ok()) {
+                ui::row(
+                    "Settings file",
+                    if exists { "Found" } else { "Missing" },
+                    exists,
+                );
+            }
+            ui::row("Global hooks", "Error", false);
+            let path = path.map(|p| format!("{}: ", p.display()));
+            Err(io::Error::new(
+                error.kind(),
+                format!("{}{error}", path.unwrap_or_default()),
+            ))
+        }
+    }
+}
+
 fn agent_report(agent: &str, mode: Mode) -> io::Result<()> {
     if agent == discovery::DESKTOP.id {
         return antigravity::report(mode);
+    }
+    if agent == discovery::GEMINI.id && mode == Mode::Inspect {
+        return gemini_report();
     }
     let (variable, fallback, filename, matcher) = match agent {
         "codex" => ("CODEX_HOME", ".codex", "hooks.json", "^apply_patch$"),

@@ -245,6 +245,31 @@ fn gemini(data: &mut Value, mut handler: Value, status: &mut Status) -> io::Resu
     Ok(())
 }
 
+/// Hook health for the status page. It plans the change in memory only, so
+/// nothing is created or written.
+pub(super) struct Health {
+    pub exists: bool,
+    pub active: usize,
+    pub total: usize,
+    pub action: Option<&'static str>,
+}
+
+pub(super) fn gemini_path() -> io::Result<PathBuf> {
+    path("gemini")
+}
+
+pub(super) fn gemini_health() -> io::Result<Health> {
+    let path = path("gemini")?;
+    let exists = path.try_exists()?;
+    let status = plan("gemini", &mut config::read(&path)?)?;
+    Ok(Health {
+        exists,
+        active: status.active,
+        total: status.total,
+        action: status.action,
+    })
+}
+
 fn execute(agent: &str, revision: Option<&str>) -> io::Result<Status> {
     let path = path(agent)?;
     if let Some(expected) = revision {

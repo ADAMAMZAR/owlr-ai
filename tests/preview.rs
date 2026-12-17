@@ -72,12 +72,33 @@ fn read_reports_only_returned_lines_and_edit_preview_preserves_the_file() {
         .output()
         .unwrap();
     assert!(custom.status.success());
+    // The agent's starting folder has no listener. Both commands belong
+    // to the workspace that contains the file, not to the agent's cwd.
+    for command in ["read", "preview"] {
+        let output = Command::new(exe)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("OWLR_EDITOR", "vscode")
+            .env("CODEX_THREAD_ID", "outside")
+            .current_dir(home.path())
+            .arg(command)
+            .arg(root.join(name))
+            .args(["1", "2"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+    }
     drop(listener.stdin.take());
     assert!(listener.wait().unwrap().success());
     let events: Vec<Value> = frames
         .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
         .collect();
-    assert_eq!(events.len(), 4);
+    assert_eq!(events.len(), 6);
+    for (event, reason) in events[4..].iter().zip(["read", "beforeEdit"]) {
+        assert_eq!(event["reason"], reason);
+        assert_eq!(event["lines"], serde_json::json!([1, 2]));
+        assert_eq!(event["path"], root.join(name).to_str().unwrap());
+    }
     assert_eq!(events[3]["agent"], "example-ai");
     assert_eq!(events[3]["session_id"], "custom-session");
     assert!(events[3].get("thread_id").is_none());

@@ -15,6 +15,8 @@ const PACKAGED: &[&str] = &[
     "9b615c6c35f5ae7b5c909f18fe2c9940f870d07f33fc39cb00d0e8cd3390f439", // v0.1.19
     "5ae2568abf94ec4c496a1f1c25cca5316637f2a472a6fabbfb8bfc64885a0188", // Codex live drafts
     "3b6ae50d2e7aa74ff5280ec65a16321c4485f7e52ab1efb9f46caf0e643a1624", // ide-use
+    "fb103187c4ecf6298cc65b4dc5e80c61de0ec6af84b6adf0470a4b267fa81a67", // Project Map hints
+    "28b1ecd5f58088be30426e9d914cfd2e621e651307842d33a5645e9692fedcef", // Explicit map setup
 ];
 
 enum Skill {

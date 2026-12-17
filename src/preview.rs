@@ -67,7 +67,9 @@ pub fn run(read: bool, argument: &str, args: &[&str]) -> io::Result<()> {
         None
     };
     let editor = if crate::watch::Watch::VsCode.enabled()? {
-        listener::connect(&cwd).ok()
+        // A task can start outside the workspace or in a sibling repository.
+        // Route by the physical file, including when a symlink crosses roots.
+        listener::connect(&file).ok()
     } else {
         None
     };

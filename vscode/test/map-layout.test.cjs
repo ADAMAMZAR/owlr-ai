@@ -1,10 +1,12 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { layout, nodesForFile, VIEWS } = require("../out/map-layout");
+const { dataScene } = require("../out/map-documents");
 
 function model(overrides = {}) {
     return {
         root: "shop",
+        commands: [{ name: "seed", file: "api/src/cli.ts", line: 4 }, { name: "check", file: "api/src/cli.ts", line: 7 }],
         modules: { "api": ["api/cart"], "api/cart": ["api/prisma"], "api/prisma": ["database"], "web/app": ["web/lib"], "web/lib": ["api (HTTP)"] },
         pages: [{ path: "/", file: "web/app/page.tsx" }, { path: "/cart", file: "web/app/cart/page.tsx" }],
         navigation: [{ from: "layout", to: "/cart", via: "web/components/Nav.tsx" }, { from: "/", to: "/cart", via: "web/app/page.tsx" }],
@@ -76,7 +78,7 @@ test("a diff keeps removed elements in place and marks what changed", () => {
     assert.equal(arch.edges.find(e => e.from === "m:web/app" && e.to === "db").status, "added");
     assert.match(arch.nodes.find(n => n.id === "m:web/app").findings[0], /layer-violation/);
 
-    const data = layout("data", after, before);
+    const data = dataScene(after, before, { data: "db:SQL schema" }, { width: 1200, height: 800 });
     const cart = data.nodes.find(n => n.id === "t:Cart");
     assert.equal(cart.status, "changed");
     assert.deepEqual(cart.rows.map(r => [r.text.split(" ")[0], r.status, r.note]),
@@ -96,9 +98,55 @@ test("a diff keeps removed elements in place and marks what changed", () => {
     assert.deepEqual([routes.x, routes.y], [unchanged.x, unchanged.y]);
 });
 
+test("page links, findings and activity stay within the application that owns each URL", () => {
+    const pages = ["east", "west"].flatMap(pkg => [
+        { package: pkg, path: "/", file: pkg + "/app/page.tsx" },
+        { package: pkg, path: "/items", file: pkg + "/app/items/page.tsx" }
+    ]);
+    const navigation = [{ package: "east", from: "/", to: "/items", via: pages[0].file }];
+    const before = model({ pages, navigation, files: {} });
+    const after = model({ pages: pages.slice(0, 3), navigation, files: {} });
+    const scene = layout("pages", after, before);
+    const node = i => scene.nodes.find(n => n.file === pages[i].file);
+    assert.equal(scene.nodes.length, 4);
+    assert.equal(node(3).status, "removed");
+    assert.equal(node(1).status, "same");
+    assert.deepEqual(scene.edges.map(e => [e.from, e.to]), [[node(0).id, node(1).id]]);
+    assert.deepEqual(nodesForFile(before, pages[3].file), [node(3).id]);
+    const both = layout("pages", { ...before, findings: [{ kind: "orphan-page", subject: pages[3].file }] });
+    assert.deepEqual(both.nodes.filter(n => n.findings.length).map(n => n.file), [pages[3].file]);
+});
+
+test("folders named like inherited properties can be added and removed", () => {
+    const before = model({ modules: { constructor: [] } });
+    const after = model({ modules: { ["__proto__"]: [] } });
+    const scene = layout("architecture", after, before);
+    assert.deepEqual(scene.nodes.map(n => [n.label, n.status]), [["__proto__", "added"], ["constructor", "removed"]]);
+});
+
 test("an edited file lights up its module, page, routes and tables", () => {
     const m = model();
     assert.deepEqual(nodesForFile(m, "web/app/cart/page.tsx"), ["m:web/app", "c:web/app", "p:/cart"]);
     assert.deepEqual(nodesForFile(m, "api/src/cart/cart.controller.ts"), ["m:api/cart", "c:api/cart", "r:api/cart"]);
-    assert.deepEqual(nodesForFile(m, "api/prisma/schema.prisma"), ["t:User", "t:Cart"]);
+    assert.deepEqual(nodesForFile(m, "api/prisma/schema.prisma"), ["t:User", "t:Cart", "db:SQL schema"]);
+});
+
+test("the API view keeps identical paths served by different packages separate", () => {
+    const routes = ["billing", "catalog"].map(service => ({
+        method: "GET", path: "/health", handler: service + ".health", file: service + "/src/server.ts", source: "scan"
+    }));
+    const files = Object.fromEntries(routes.map(r => [r.file, r.file.split("/")[0]]));
+    const scene = layout("api", model({ files, routes, clientCalls: [] }));
+    assert.deepEqual(scene.nodes.map(node => node.file).sort(), routes.map(r => r.file));
+    const diff = layout("api", model({ files, routes: routes.slice(1), clientCalls: [] }), model({ files, routes, clientCalls: [] }));
+    assert.deepEqual(diff.nodes.map(node => node.status), ["removed", "same"]);
+});
+
+test("module ownership and file counts come from the snapshot even for nested packages with identical names", () => {
+    const modules = { "east/api/src": [], "west/api/src": [] };
+    const modulePackages = { "east/api/src": "east/api", "west/api/src": "west/api" };
+    const files = { "east/api/src/app.py": "east/api/src", "west/api/src/app.py": "west/api/src" };
+    const scene = layout("architecture", model({ modules, modulePackages, files }));
+    assert.deepEqual(scene.groups.map(group => group.label), ["east/api", "west/api"]);
+    assert.deepEqual(scene.nodes.map(node => [node.module, node.detail]), [["east/api/src", "1 file"], ["west/api/src", "1 file"]]);
 });

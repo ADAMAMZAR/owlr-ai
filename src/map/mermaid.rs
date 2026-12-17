@@ -44,11 +44,13 @@ fn architecture(model: &Model) -> String {
     let mut out = String::from("flowchart LR\n");
     let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for module in model.modules.keys() {
-        let package = module.split_once('/').map_or(module.as_str(), |(p, _)| p);
+        let package = model.module_packages.get(module).map(String::as_str)
+            .unwrap_or_else(|| module.split_once('/').map_or(module.as_str(), |(p, _)| p));
         groups.entry(package).or_default().push(module);
     }
     for (package, modules) in &groups {
-        let _ = writeln!(out, "  subgraph {}[\"{}\"]", id(&format!("pkg {package}")), label(package));
+        let title = if package.is_empty() { model.root.as_str() } else { *package };
+        let _ = writeln!(out, "  subgraph {}[\"{}\"]", id(&format!("pkg\0{package}")), label(title));
         for module in modules {
             let _ = writeln!(out, "    {}[\"{}\"]", id(module), label(module));
         }
@@ -62,7 +64,7 @@ fn architecture(model: &Model) -> String {
             if dependency == "database" {
                 let _ = writeln!(out, "  {} --> {}", id(module), id("database"));
             } else if let Some(server) = dependency.strip_suffix(" (HTTP)") {
-                let _ = writeln!(out, "  {} -. HTTP .-> {}", id(module), id(&format!("pkg {server}")));
+                let _ = writeln!(out, "  {} -. HTTP .-> {}", id(module), id(&format!("pkg\0{server}")));
             } else {
                 let _ = writeln!(out, "  {} --> {}", id(module), id(dependency));
             }
@@ -99,21 +101,26 @@ fn data(model: &Model) -> String {
 
 fn pages(model: &Model) -> String {
     let mut out = String::from("flowchart LR\n");
-    let mut has_layout = false;
+    let scoped = |package: &str, path: &str| {
+        if package.is_empty() { id(path) } else { id(&format!("{package}\0{path}")) }
+    };
+    let mut layouts = std::collections::BTreeSet::new();
     for page in &model.pages {
-        let _ = writeln!(out, "  {}[\"{}\"]", id(&page.path), label(&page.path));
+        let _ = writeln!(out, "  {}[\"{}{}\"]", scoped(&page.package, &page.path), label(&page.package), label(&page.path));
     }
     for nav in &model.navigation {
         if nav.from.starts_with("layout") {
-            has_layout = true;
+            layouts.insert((&nav.package, &nav.from));
         }
-        let _ = writeln!(out, "  {} --> {}", id(&nav.from), id(&nav.to));
+        let _ = writeln!(out, "  {} --> {}", scoped(&nav.package, &nav.from), scoped(&nav.package, &nav.to));
     }
-    if has_layout {
-        let _ = writeln!(out, "  {}{{{{\"layout (every page)\"}}}}", id("layout"));
+    for (package, from) in layouts {
+        let _ = writeln!(out, "  {}{{{{\"layout (every page)\"}}}}", scoped(package, from));
     }
     for finding in model.findings.iter().filter(|f| f.kind == "orphan-page") {
-        let _ = writeln!(out, "  style {} stroke-dasharray: 5 5", id(&finding.subject));
+        if let Some(page) = model.pages.iter().find(|p| p.subject() == finding.subject) {
+            let _ = writeln!(out, "  style {} stroke-dasharray: 5 5", scoped(&page.package, &page.path));
+        }
     }
     out
 }

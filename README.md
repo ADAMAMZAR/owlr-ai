@@ -35,8 +35,10 @@ every prompt becomes one group of changes you can review later.
 - **Agent commands you can see.** `owlr run` executes the agent's shell
   commands in a visible terminal tab, in VS Code or in Windows Terminal when
   the editor is closed, and returns the exit code to the agent.
-- **Local only.** Agent hooks talk to the editor over `127.0.0.1`,
-  authenticated with HMAC. owlr makes no outside network requests.
+- **Local monitoring.** Agent hooks talk to the editor over `127.0.0.1`,
+  authenticated with HMAC. Project Map's explicit AI-Assisted Scan uses
+  your chosen agent, which may send metadata, filtered documentation
+  excerpts and code structure to its provider.
 
 Works with **Claude Code**, **Codex** (CLI and Desktop) and **Gemini CLI** in **VS Code**, plus
 Gemini edit tracking in **Antigravity Desktop** and replay in **Antigravity IDE**. The standalone
@@ -155,6 +157,22 @@ The channel is bidirectional. `owlr selection` sends
 `{"kind":"selectionRequest"}`, the listener asks the editor over its stdin/stdout
 pipe, and the reply (active file + selected ranges) comes back on the socket.
 
+For example, with two cursors selecting `cart` on line 3 and `total` on line 8 of `src/checkout.ts`, `owlr selection` prints:
+
+```json
+{
+  "path": "/workspace/src/checkout.ts",
+  "ranges": [
+    { "start": { "line": 3, "column": 7 }, "end": { "line": 3, "column": 11 }, "text": "cart" },
+    { "start": { "line": 8, "column": 10 }, "end": { "line": 8, "column": 15 }, "text": "total" }
+  ]
+}
+```
+
+Lines and columns are one-based, columns count UTF-16 code units, and the `end` position is exclusive (for example, `a🦉` spans columns 1 to 4 because `🦉` is a UTF-16 surrogate pair). Callers can read `range.text` directly; if you use JavaScript's `slice` on a single line, subtract 1 from both `start.column` and `end.column`.
+
+If every selection in the active editor is empty, select some text and retry. If the active document has unsaved changes, save the file first and retry.
+
 ### Multi-root workspaces and other agents
 
 Start the agent in any local folder of the trusted VS Code workspace. A single
@@ -266,6 +284,9 @@ change recording in open windows. Existing groups remain available. Turning
 the watch back on resumes the workspace's selected Follow mode. The terminal
 and selection bridge remain available independently. `owlr status` shows
 the two user settings and the current workspace's bridge connection.
+For Gemini CLI, it reports whether the user settings file exists and how many
+Owlr hooks are active, without creating or changing the file. The CLI respects
+`GEMINI_CLI_HOME`.
 
 Run `owlr init` in a terminal. It looks for Claude Code, Codex and Antigravity
 Desktop, and reports Antigravity IDE separately. For a missing agent, enter its executable or bin folder,
@@ -418,12 +439,47 @@ another program consumes the output.
 | `owlr preview FILE [FIRST LAST]` | Show a file in the editor before an edit touches it. |
 | `owlr selection` | Print the current VS Code selection as JSON. |
 | `owlr run [--agent codex\|claude-code] [--standalone] [--shell pwsh\|powershell\|cmd] [--raw] 'COMMAND'` | Execute a command in the agent tab, or locally when terminal watch is off, and return its exit code. |
-| `owlr map [ROOT] [--format json\|mermaid] [--view all\|architecture\|data\|pages] [--out FILE]` | Print the project structure: modules, database, pages, routes. |
+| `owlr map [ROOT] [--format json\|mermaid\|inventory] [--view all\|architecture\|data\|pages] [--out FILE]` | Print a structure snapshot, Mermaid diagrams or a file inventory. |
+| `owlr map [ROOT] --scan-status` | Check whether a repository has completed AI setup. |
+| `owlr map [ROOT] --assist-plan` | Preview the initial request, possible follow-up evidence, available agents and plan ID locally. |
+| `owlr map [ROOT] --assist --agent codex\|claude-code --model MODEL [--effort LEVEL] --plan-id ID [--incremental]` | Authorize the requests of the reviewed plan and save validated Project Map hints. With `--incremental`, review only what the saved hints do not cover. |
+| `owlr map [ROOT] --check-config` | Validate Project Map hints against the folder's inventory. |
 | `owlr map diff OLD.json NEW.json [--format text\|json]` | Compare two structure snapshots. |
+
+#### Collect Open Tabs (VS Code)
+
+You can group and set aside open editor tabs at any time—even without an active agent session:
+
+1. Run **Owlr AI: Collect Open Tabs**.
+2. Select `src/cart.ts` and `src/checkout.ts` in the picker and confirm the selection.
+3. Enter `Checkout review` and confirm. Only the selected, saved, unpinned workspace file tabs close. Unselected, dirty and pinned tabs stay open.
+4. Reopen `src/checkout.ts` from **Last AI Changes** or **Owlr AI: Browse Change Groups**.
 
 ### Project map
 
-`owlr map` builds a structural view of a project without any AI: the modules
+For the first scan of each repository, run **Owlr AI: Scan Project** in a
+trusted workspace. In a multi-root workspace, choose one folder or **All
+repositories**. The map shows setup and live progress in the editor.
+An assisted workspace scan reviews the selected inventories and possible HTTP
+contracts together. Each folder keeps its own configuration.
+Choose Codex or Claude Code and a model. Use **Review
+input** to inspect what the agent may send to its provider, including
+relative paths, filtered documentation excerpts, dependency and function
+names, argument names, code structure and counts. Rust proposes the
+technologies and route styles of each directory with their evidence, and the
+agent confirms or corrects them. A large project is reviewed in parts, so
+nothing is left out. Each part can make up to three requests and use
+substantial tokens at your expense. Rust checks the answers locally and saves
+validated hints in `.owlr/project.json`. Folders with an existing assisted
+configuration are ready to use. Local scanners reuse the decisions for new
+files and routes. For example, when a service registers routes through a
+shared function, Owlr can save its name and location and follow new calls
+locally. When a scan finds a new directory, technology or route style, the
+Project view lists it, and **AI-Assisted Scan of changes** reviews only those
+items. Every assisted scan requires an explicit request.
+See the [CLI setup instructions](docs/project-map.md#first-scan).
+
+After setup, `owlr map` builds a local structural view of the modules
 and their dependencies, the database schema, the pages and the links between
 them, the HTTP routes and the client calls that reach them. Each snapshot is
 deterministic, so `owlr map diff` reports what a change did to the structure,
@@ -436,26 +492,107 @@ owlr map --out before.json
 owlr map --out after.json
 owlr map diff before.json after.json
 owlr map --format mermaid > MAP.md
+owlr map --format inventory
 ```
+
+`--format inventory` lists the repository, directories and files as JSON.
+Each node has a repository-relative ID, such as `file:src/main.dart`, and
+each child names its parent. File sizes and language hints come from metadata
+and extensions. This command reads no source contents or external indexes.
+Use the default JSON snapshots for `owlr map diff`.
+
+Both scans skip dot-prefixed entries, symbolic links and common output or
+dependency directories (`node_modules`, `target`, `dist`, `build`, `out`,
+`coverage`, `vendor`, `__pycache__` and `venv`). Architecture groups files
+even in languages without a parser. A file's presence alone adds no dependency.
+Manifests, SQL and Prisma schemas, and common assets stay in the inventory
+without creating application modules.
 
 | Source | What it provides |
 | --- | --- |
-| codegraph (`.codegraph/codegraph.db`, read-only) | Routes and their handlers. Files changed since the last index are detected by hash and read by owlr's scanners instead. |
+| CodeGraph, Graphify and codebase-memory-mcp | Lookups for the AI-Assisted Scan only. Scans never read them. |
+| JavaScript and TypeScript | Relative imports, database clients, TypeORM entities, Mongoose schemas, and Redis or Valkey key patterns. |
+| Dart and Flutter | Literal imports, exports and parts, local package names, selected declarations, routes and named navigation. |
+| Python and FastAPI | Local imports, class and function declarations, literal routes, database client constructors, Beanie, SQLAlchemy and cqlengine models, and Redis or Valkey key patterns. |
 | `schema.prisma` | Tables, columns, enums and relations. |
-| SQL migrations (`migrations/`, `schema.sql`) | The schema when there is no Prisma, and column renames as evidence for diffs. |
+| SQL migrations (`migrations/`, `schema.sql`) | The schema when no mapper declares it, and column renames as evidence for diffs. |
+| CQL (`*.cql`) | Cassandra tables, types and keys. |
+| Dependencies and Compose files | Which databases a package uses. |
 | Next.js `app/` and `pages/` | Pages, layouts and the links between them (`href`, `router.push`, `redirect`). |
-| NestJS controllers, Next.js route handlers | Routes, when no index covers the file. |
-| `fetch` calls | Client requests, matched to routes. |
+| NestJS controllers, Next.js route handlers | Routes, including multi-line decorators and prefixes from constants. |
+| Express, Koa, Hono, Fastify, Spring, Go (`net/http`, Gin, Echo, Chi), Axum and Actix Web | Routes, with Express, Koa, Hono and Fastify mounts followed across files, in directories where an AI-Assisted Scan confirmed the style. |
+| `fetch` calls | Client requests. Equally specific matches in different files stay unresolved. |
 
-A module is a package plus the first folder below it (`src/` skipped), such
-as `api/cart`. The findings so far are `layer-violation` (a package that
+Technologies come from every manifest (`package.json`, `Cargo.toml`,
+`pubspec.yaml`, `pyproject.toml`, `requirements.txt`, `go.mod`, `pom.xml`
+and Gradle build files), Python and Dart imports, Dockerfiles and Kubernetes
+manifests. After an AI-Assisted Scan, the map shows the agent's verdict.
+
+The closest `package.json`, `Cargo.toml`, `pubspec.yaml`, `pyproject.toml`,
+`go.mod` or `pom.xml` defines a package. Otherwise the repository root is
+used. A module groups files by the first directory below the package or
+its `src/` folder. Its ID keeps the relative path, so `api/src/cart` and
+`api/cart` stay distinct. Comparing older snapshots with new ones can show
+renamed modules as removals and additions.
+
+The findings so far are `layer-violation` (a package that
 serves pages imports a database client) and `orphan-page` (no link leads to
-the page). graphify and codebase-memory are not read yet.
+the page).
 
-In VS Code, each change group in **Last AI Changes** gets a **Structure** node with
+Use [Project Map configuration](docs/project-map.md) to name components,
+mark entry points, adjust file roles and choose which local indexes the
+AI-Assisted Scan may consult.
+Keep the generated `assisted` section when editing `.owlr/project.json`.
+Validate the file with `owlr map --check-config`. Normal scans need no
+installed agent and leave external indexes unchanged.
+
+In VS Code, the **Owlr AI** Activity Bar view lists repositories, components,
+modules, languages and supporting files. In a multi-root workspace the canvas
+opens on **Workspace**. Dashed links there are possible HTTP matches. Search
+across folders or choose a repository for its map and change comparisons.
+In **Architecture**, enter a component to see how its pages, clients,
+handlers, business logic and storage fit together. Open **Supporting files**
+for tests, platform code and configuration. Hover or focus to reveal extra
+links. **Structure** browses the actual folders and files in the same snapshot.
+Click an architecture node or press Space to inspect it. Select a connection
+to see its evidence. Double-click, press Enter or use the arrow to explore.
+Configured components are arranged by role. Technology icons come from
+local evidence. Duplicate names include enough of the parent path to tell
+them apart. A dotted amber connection marks a possible HTTP match.
+**Focus** shows direct dependencies. The bottom strip links to files outside
+the current view. Use **Owlr AI: Reveal File in Project Map** from the code editor
+to go in the opposite direction.
+Use **Open file…** to search the current branch of the tree.
+The breadcrumb jumps to an ancestor. **Back** (Alt+Left) returns to the
+previous level with its zoom and position. Use the page arrows for wide
+directories. The footer distinguishes visible connections from the total
+module connections in the snapshot. Containment alone adds no dependency.
+
+Use the footer to open **Live Impact**, **Git** or **Cleanup**. Live Impact
+groups observed reads, previews and confirmed changes by task, with a color
+for each agent. Choose one agent or see them together. Enable
+**Follow** to move the map as events arrive. The history includes every agent,
+also when the editor follows another one or none. Followed files open beside
+the map and leave it on screen. Map Follow can move between workspace folders.
+
+With VS Code watch on and a trusted Owlr hook, the extension uses the local
+Codex app server to observe completed Desktop reads, including common
+PowerShell commands, `cat` and file matches from `rg -n`. It only previews
+files in the trusted workspace. Directory listings, dynamically computed paths
+and tools that return no file evidence can be invisible. Use `owlr read` for
+exact line ranges, even from a directory outside the project.
+
+Git mixes green, yellow and red
+on components with created, modified and deleted files. Both dim what was not
+touched. Git compares the working tree,
+stage or last commit independently of the selected task. Cleanup lists
+potentially unused files and explains gaps in coverage. None of these
+controls sends project data to an agent.
+
+Each change group in **Last AI Changes** gets a **Structure** node with
 what its prompt did to the project, for example `+1 page, new layer-violation`.
-A group with a new high-severity finding shows a warning icon. The extension
-takes a snapshot when the folder opens and another once an agent's edits have
+A group with a new high-severity finding shows a warning icon. For initialized
+folders the extension takes a snapshot on open and another once an agent's edits have
 been quiet for two seconds, then compares the group's first and last
 snapshots. `owlr map` runs in the editor, never in the agent: the hook prints
 nothing and no snapshot enters the agent's context, so it costs no tokens.
@@ -463,21 +600,47 @@ When two agents edit at the same time their changes cannot be told apart, and
 the node says so. A file saved by the user moves the baseline, so the next
 group is not blamed for it. Snapshots live in the extension's workspace
 storage, one file per distinct structure, and are deleted with their groups.
+During automatic snapshots a short-lived local CLI process can reuse unchanged
+source text in memory. Additions, deletions, unknown inputs and **Refresh map**
+trigger fresh discovery. Older CLIs use the regular snapshot command.
 Turn it off with `owlr.structureSnapshots`. An `owlr` build without `map`
 disables it with a note in the Owlr AI output channel.
+With automatic snapshots off, the panel scans each displayed folder once.
+Use **Refresh map** to pick up changes without enabling background scans.
 
 **Owlr AI: Show Project Map** (the hierarchy icon in the **Last AI Changes** view) opens
-the map in a panel with four views: **Architecture** (modules grouped by
-package, the database, HTTP calls between packages), **Data** (tables,
-columns, relations and enums), **Pages** (the links between pages, the
-layout navigation, pages nothing links to) and **API** (routes with the
-client modules that call them, and routes no client calls). Pick a prompt in
+the map in a panel. **Architecture** groups components and responsibilities.
+**Structure** shows folders and files. Tabs appear when the selected repository
+has content for them. A CLI with detected commands and no other catalogs
+shows **Architecture**, **Structure** and **Commands**. In a comparison,
+tabs also include content from the earlier snapshot so you can inspect removals.
+Inspect a service and choose **Open API** to browse its routers and endpoints.
+On mixed boards, **All protocols** filters the map and search results by
+protocol, including HTTP, FastAPI WebSockets and supported NestJS gRPC methods.
+On large boards, select an area to explore related routers. Zoom into a
+URL prefix to see color-coded methods, paths and handlers. Select
+a route to inspect callers, source files and data references. **API info**
+shows local configuration evidence, including HTTP versions and compression
+when detected. Expand **Analysis coverage** to review unresolved mounts
+and access checks. Setup suggestions stay separate from declarations.
+**Pages** separates declared routes, candidates and unclassified files.
+Pick a prompt in
 the selector to see what it changed: added in green, changed in yellow,
 removed in red and dashed, kept in place so the layout does not shift. While
 an agent edits a file, the module, page, routes or table that contain it
-pulse in the agent's color. Click a node to open its file; drag to pan,
-scroll to zoom. The layout is computed by the extension (`map-layout.ts`) and
-is deterministic, the webview only draws it.
+pulse in the agent's color. Hover over a node or focus it with Tab to trace
+its connections. Enter opens a file from a file-backed node.
+**Find in map** searches names, file paths and rows in the current view.
+Press Enter or Shift+Enter to cycle through matches and Escape to clear.
+It also searches all files mapped to modules in the selected workspace
+folder and comparison, including files inside closed folders. Type a
+filename, path fragment or extension such as `.dart`. Select a result with
+the pointer or use the arrow keys and Enter to reveal it in **Architecture**
+or in **Structure** when browsing folders.
+Press Enter again on the focused file to open it beside the map.
+Drag to pan, scroll to zoom, or use the zoom controls to return to 100%
+or fit the map to the window. The extension computes the layout from the
+snapshot and available space. The webview draws only the current scene.
 
 ## Inside the extension (`vscode/src/`)
 
@@ -488,9 +651,11 @@ is deterministic, the webview only draws it.
 | `patch.ts` | Turns Claude `structuredPatch`, Codex `*** Begin Patch` and Codex Desktop unified diffs into `FileChange` → `LineEdit[]`, resolved against the file on disk. |
 | `replay.ts` | Reconstructs the *pre-edit* text from the final text plus the edits, then yields it back character by character; deleted whole lines are selected, then removed at once. Pure, fully unit-tested. |
 | `playback.ts` | Drives the replay in a read-only virtual document (`owlr-playback:` scheme), with a caret tagged with the agent name and the speed/pause/skip status-bar buttons. |
-| `groups.ts` | The **Last AI Changes** tree view: every edit is recorded under `session/turn`, so one prompt becomes one group of files. Also the quick-pick browser and *Collect Open Tabs*. |
+| `groups.ts` | The **Last AI Changes** tree view: every edit is recorded under `session/turn`, so one prompt becomes one group of files. Also the quick-pick browser, the agent filter and *Collect Open Tabs*. |
 | `map-layout.ts` | Positions the map views from one snapshot, or the union of two with each element marked added, changed, removed or same. Pure and deterministic, unit-tested. |
+| `map-explorer.ts` | Indexes mapped paths for search and builds the visible page of the architecture view. |
 | `map-panel.ts` | The **Owlr Map** webview panel: view, prompt and folder selection, live activity. `media/map.js` draws the scene as SVG. |
+| `map-recorder.ts` | Records what every agent reads and changes for **Live Impact**, independently of Follow. Merges the hook and Codex Desktop reports of one edit. |
 | `structure.ts` | Structure snapshots around agent edits (`owlr map`, debounced, one at a time) and the per-group structural diff shown under **Structure**. Pure scheduling logic, unit-tested with a fake runner. |
 | `group-git.ts` | Records a per-file snapshot (repo, path, HEAD, sha256) and later looks for the commit whose contents match the whole group — that is where the `(a1b2c3d4)` badge on a group comes from. |
 | `desktop.ts` | Codex **Desktop** has no hooks process, so changes are discovered by watching the filesystem and querying the Codex app server for the completed turn, which also supplies the prompt used as the group title. |
@@ -514,6 +679,13 @@ Show Controls** to open the controls beside your code.
   agents** to start setup. Apps Owlr could not find are listed separately.
 - **Settings** contains your preferences, a shortcut to Owlr's VS Code settings
   and **Versions & updates**.
+
+To review one agent's work while following another, select the filter icon in
+**Last AI Changes** and tick one or more agents. The view and **Owlr AI: Browse
+Change Groups** then list only their groups. While a filter is active its icon is
+filled and the selected agents appear next to the view title. The workspace
+remembers the selection. Choose **All agents** to see the full history again,
+including groups with no agent recorded.
 
 Select the **TEST** badge or open **Settings → Versions & updates** to check
 **Extension** and **CLI in use** for build badges and
@@ -709,9 +881,11 @@ cargo test --locked && cargo clippy --all-targets --locked
 cd vscode && npm ci && npm test            # builds with tsc, then node --test
 ```
 
-The extension checks `~/.cargo/bin` (or `$CARGO_HOME/bin`) first, then its
-bundled CLI, then `PATH`. The setup command runs the installed CLI so hooks
-keep working across extension updates.
+For Project Map, the extension uses the bundled CLI so both sides speak the
+same protocol. A development host looks in `target/debug` first. The universal
+package and other extension commands check `~/.cargo/bin` (or `$CARGO_HOME/bin`),
+then the bundled CLI if present, then `PATH`. Setup uses the installed CLI so
+hooks keep working across extension updates.
 
 ### Marketplace packages
 

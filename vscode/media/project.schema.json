@@ -1,0 +1,152 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Owlr Project Map",
+  "description": "Project Map settings. Run AI-Assisted Scan once per repository. Check paths locally with owlr map --check-config.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "version": { "const": 1 },
+    "profile": { "enum": ["web", "mobile", "desktop", "cli", "service", "library", "worker", "infrastructure", "mixed", "other"] },
+    "architecture": { "enum": ["monolith", "modularMonolith", "microservices", "distributed"] },
+    "workspaceRole": { "description": "Purpose for other workspace clients. Applied only to live incoming contract matches.", "enum": ["authentication", "authorization", "mixed", "service"] },
+    "responsibilities": {
+      "description": "Classify an existing file or directory in Architecture. Manual choices override assisted suggestions.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/definitions/path" },
+      "additionalProperties": { "enum": ["entry", "pages", "ui", "state", "client", "api", "authentication", "authorization", "security", "logic", "models", "storage", "jobs", "workflow", "platform", "assets", "tests", "configuration", "utilities", "scripts", "other"] }
+    },
+    "assisted": {
+      "description": "Hints from the last successful AI-Assisted Scan. Manual components take precedence.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "components", "httpClients"],
+      "properties": {
+        "version": { "const": 1 },
+        "profile": { "$ref": "#/properties/profile" },
+        "architecture": { "$ref": "#/properties/architecture" },
+        "workspaceRole": { "$ref": "#/properties/workspaceRole" },
+        "components": { "$ref": "#/properties/components" },
+        "responsibilities": { "$ref": "#/properties/responsibilities" },
+        "api": {
+          "type": "object", "additionalProperties": false,
+          "description": "Reviewed source roots, possible access checks and API areas. Local scans recheck their uses.",
+          "properties": {
+            "roots": { "type": "array", "uniqueItems": true, "maxItems": 16, "items": { "$ref": "#/definitions/path" } },
+            "guards": {
+              "type": "array", "uniqueItems": true, "maxItems": 48,
+              "items": {
+                "type": "object", "required": ["file", "name"], "additionalProperties": false,
+                "properties": {
+                  "file": { "$ref": "#/definitions/path" },
+                  "name": { "$ref": "#/definitions/identifier" }
+                }
+              }
+            },
+            "domains": {
+              "type": "object", "maxProperties": 96, "propertyNames": { "$ref": "#/definitions/path" },
+              "additionalProperties": { "$ref": "#/definitions/path" }
+            }
+          }
+        },
+        "registrations": {
+          "description": "Reviewed local helpers. Owlr verifies the current definition and each use on every scan.",
+          "type": "array", "uniqueItems": true, "maxItems": 48,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["kind", "file", "name"],
+            "properties": {
+              "kind": { "enum": ["http", "websocket", "mount", "router", "store", "page", "workflow", "command"] },
+              "file": { "allOf": [{ "$ref": "#/definitions/path" }, { "maxLength": 150, "pattern": "\\.(py|dart)$" }] },
+              "name": { "$ref": "#/definitions/identifier" }
+            },
+            "if": { "properties": { "kind": { "const": "page" } } },
+            "then": { "properties": { "file": { "pattern": "\\.dart$" } } },
+            "else": { "properties": { "file": { "pattern": "\\.py$" } } }
+          }
+        },
+        "containers": {
+          "description": "A component or a role chosen for each container without build evidence. Components appear as possible matches. Builds, images and mounts found by a scan take precedence.",
+          "type": "array", "uniqueItems": true, "maxItems": 48,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["file", "name"],
+            "oneOf": [{ "required": ["component"] }, { "required": ["role"] }],
+            "properties": {
+              "file": { "$ref": "#/definitions/path" },
+              "name": { "type": "string", "pattern": "^[a-zA-Z0-9._-]{1,128}$" },
+              "component": { "$ref": "#/definitions/path" },
+              "role": { "enum": ["service", "database", "broker", "proxy", "tool"] }
+            }
+          }
+        },
+        "httpWrappers": {
+          "type": "array", "uniqueItems": true,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["file", "callee", "methodKey", "pathKey"],
+            "properties": {
+              "file": { "$ref": "#/definitions/path" },
+              "callee": { "$ref": "#/definitions/identifier" },
+              "methodKey": { "$ref": "#/definitions/identifier" },
+              "pathKey": { "$ref": "#/definitions/identifier" }
+            }
+          }
+        },
+        "httpClients": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "receiver"],
+            "properties": {
+              "file": { "$ref": "#/definitions/path" },
+              "receiver": { "type": "string", "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$" }
+            }
+          }
+        }
+      }
+    },
+    "components": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "path", "kind"],
+        "properties": {
+          "name": { "type": "string", "pattern": "\\S", "minLength": 1, "maxLength": 100 },
+          "path": { "$ref": "#/definitions/path" },
+          "profile": { "$ref": "#/properties/profile" },
+          "kind": { "enum": ["application", "frontend", "backend", "service", "library", "domain", "workflow", "infrastructure", "configuration"] },
+          "entryPoints": { "$ref": "#/definitions/paths" }
+        }
+      }
+    },
+    "roles": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/definitions/path" },
+      "additionalProperties": {
+        "enum": ["source", "infrastructure", "workflow", "test", "configuration", "documentation", "generated", "thirdParty", "artifact", "other"]
+      }
+    },
+    "include": { "$ref": "#/definitions/paths" },
+    "exclude": { "$ref": "#/definitions/paths" },
+    "providers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "codegraph": { "type": "boolean", "default": true, "description": "Use a local CodeGraph index when available." },
+        "graphify": { "type": "boolean", "default": false, "description": "Read graphify-out/graph.json as candidate evidence." },
+        "codebaseMemory": { "type": "boolean", "default": false, "description": "Read .owlr/codebase-memory.json as candidate evidence." }
+      }
+    }
+  },
+  "definitions": {
+    "identifier": { "type": "string", "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$" },
+    "path": {
+      "type": "string",
+      "description": "Existing repository-relative path using forward slashes.",
+      "maxLength": 4096,
+      "pattern": "^(?!\\.{1,2}(/|$))(?!.*\\/\\.{1,2}(/|$))[^/:\\\\\\u0000-\\u001f]+(?:/[^/:\\\\\\u0000-\\u001f]+)*$"
+    },
+    "paths": { "type": "array", "items": { "$ref": "#/definitions/path" } }
+  }
+}

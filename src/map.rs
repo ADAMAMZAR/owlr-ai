@@ -3,18 +3,60 @@
 //! index when one is present, and the structural difference between two
 //! snapshots.
 
+mod api;
+mod api_access;
+mod api_setup;
+mod router;
+mod assistance;
+mod identity;
+mod infrastructure;
+mod documents;
+mod http;
+mod technology;
+mod catalog;
+mod manifests;
+mod extractors;
+mod typescript;
+mod map_agent;
+mod classify;
 mod codegraph;
+mod config;
+mod cql;
+mod data_links;
 mod diff;
+mod evidence;
+mod exports;
+mod frameworks;
+#[cfg(test)]
+mod fixtures;
+mod flutter;
+mod inventory;
+mod js;
+mod keys;
 mod mermaid;
+mod native;
 pub mod model;
+mod mongoose;
+mod orm;
 mod pages;
 mod prisma;
+mod python;
+mod registrations;
+mod responsibilities;
+mod profiles;
+mod reachability;
+mod stores;
 mod routes;
 mod scan;
+mod session;
 mod sql;
+mod sqlalchemy;
+mod typeorm;
+mod workspace;
+mod service_calls;
 
 use model::{Finding, Model};
-use scan::{DATABASE_CLIENTS, Project};
+use scan::Project;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -23,11 +65,18 @@ use std::{
 
 const DATABASE: &str = "database";
 
-const USAGE: &str = "Usage: owlr map [ROOT] [--format json|mermaid] [--view all|architecture|data|pages] [--out FILE]
+const USAGE: &str = "Usage: owlr map [ROOT] [--format json|mermaid|inventory] [--view all|architecture|data|pages] [--out FILE]
+       owlr map [ROOT] --assist-plan [--incremental | --peer ROOT ...]
+       owlr map ROOT --workspace-plan --peer ROOT [--peer ROOT ...]
+       owlr map ROOT --workspace-assist --peer ROOT ... --agent AGENT --model MODEL --plan-id ID
+       owlr map [ROOT] --assist --agent codex|claude-code --model MODEL [--effort LEVEL] --plan-id ID [--incremental] [--workspace-context JSON]
+       owlr map [ROOT] --scan-status
+       owlr map [ROOT] --check-config
        owlr map diff OLD.json NEW.json [--format text|json]
 
-map prints the structure of ROOT (default: the current folder) as JSON, or as
-Mermaid diagrams. diff compares two JSON snapshots written by map.";
+map prints a JSON snapshot or Mermaid diagrams of ROOT (the current folder by default).
+Use --format inventory to list folders and files without reading source contents.
+diff compares two snapshots written in the default JSON format.";
 
 /// Import graph between project files.
 #[derive(Default)]
@@ -63,64 +112,109 @@ impl Imports {
 
 pub fn build(root: &Path) -> Result<Model, String> {
     let project = Project::load(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    Ok(analyze(root, &project))
+}
+
+fn analyze(root: &Path, project: &Project) -> Model {
     let mut model = Model {
         version: model::VERSION,
-        root: root
-            .canonicalize()
-            .ok()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .unwrap_or_default(),
+        graph_version: 1,
+        root: inventory::root_name(root),
+        components: project.config.components.clone(),
+        diagnostics: project.config.warnings.clone(),
         ..Model::default()
     };
 
-    database(&project, &mut model);
-    let imports = Imports::build(&project);
-
-    // Routes: the graph tool's index for files it saw as they are now, owlr's
-    // scanners for the rest and for whatever the index does not model.
-    let mut routes = Vec::new();
-    let mut indexed_files = BTreeSet::new();
-    if let Some(index) = codegraph::load(root, &project)? {
-        model.sources.insert("codegraph".to_string());
-        model.stale = index.stale.into_iter().collect();
-        indexed_files.extend(index.routes.iter().map(|r| r.file.clone()));
-        routes = index.routes;
+    for (file, role) in &project.roles {
+        if role.support() {
+            model.support.entry(*role).or_default().push(file.clone());
+        } else if *role != classify::Role::Source {
+            model.roles.insert(file.clone(), *role);
+        }
     }
+    registrations::diagnostics(project, &mut model);
+    for warning in &model.diagnostics {
+        eprintln!("owlr map: {warning}");
+    }
+    database(project, &mut model);
+    let imports = Imports::build(project);
+    let mut evidence = evidence::Evidence::default();
+    native::scan(project, &mut model, &mut evidence);
+    for (file, unit) in &project.python {
+        for (line, target, _) in &unit.review.workflows {
+            evidence.record(
+                file,
+                target,
+                evidence::Relation::Workflow,
+                "registration",
+                Some(*line),
+                true,
+            );
+        }
+    }
+
+    // Routes come from owlr's scanners only. CodeGraph, Graphify and
+    // codebase-memory are lookups for the AI-Assisted Scan, never facts.
+    let mut routes = Vec::new();
     for (file, text) in project.code_files() {
         model.client_calls.extend(routes::client_calls(file, text));
-        if indexed_files.contains(file) {
-            continue;
-        }
-        let found = routes::scan(&project, file, text);
+        let found = routes::scan(project, file, text);
         if !found.is_empty() {
             model.sources.insert("route-scan".to_string());
         }
         routes.extend(found);
     }
-    routes.sort();
-    routes.dedup_by(|a, b| a.method == b.method && a.path == b.path);
-    model.routes = routes;
-    routes::resolve_calls(&mut model.client_calls, &model.routes);
-
-    let site = pages::pages(&project);
+    let found = typescript::routes(project);
+    for route in &found {
+        model.sources.insert(if route.source == "scan" { "route-scan".to_owned() } else { route.source.clone() });
+    }
+    routes.extend(found);
+    for (file, text) in &project.texts {
+        let found = extractors::routes(project, file, text);
+        for route in &found {
+            model.sources.insert(route.source.clone());
+        }
+        routes.extend(found);
+    }
+    let site = pages::pages(project);
     if !site.pages.is_empty() {
         model.sources.insert("next".to_string());
     }
-    model.navigation = pages::navigation(&project, &imports, &site);
+    model.navigation = pages::navigation(project, &imports, &site);
     model.pages = site.pages;
+    frameworks::scan(project, &mut model, &mut routes);
+    stores::scan(project, &mut model);
+    assistance::scan_clients(project, &mut model);
+    http::scan(project, &mut model);
+    documents::scan(project, &mut model);
+    data_links::scan(project, &mut model);
+    // Merge per declaration, never per file. Prefer an actual handler, then
+    // the fresh index (inserted first) over the native fallback for a tie.
+    routes.sort_by(|a, b| a.identity().cmp(&b.identity())
+        .then_with(|| a.handler.is_empty().cmp(&b.handler.is_empty())));
+    routes.dedup_by(|a, b| a.identity() == b.identity());
+    model.routes = routes;
+    routes::resolve_calls(&mut model.client_calls, &model.routes);
+    http::resolve(&mut model);
 
-    modules(&project, &imports, &mut model);
-    findings(&project, &imports, &mut model);
-    Ok(model)
+    modules(project, &imports, &mut model);
+    technology::scan(project, &mut model);
+    infrastructure::scan(project, &mut model);
+    service_calls::scan(project, &mut model);
+    responsibilities::scan(project, &mut model);
+    profiles::scan(project, &mut model);
+    evidence.finish(&imports, &mut model);
+    api::scan(project, &mut model);
+    model.cleanup = Some(reachability::analyze(project, &model));
+    findings(project, &imports, &mut model);
+    model.anomalies = assistance::anomalies(root, project);
+    model
 }
 
 fn database(project: &Project, model: &mut Model) {
-    let mut schema = prisma::Schema::default();
-    for (file, text) in &project.texts {
-        if file.ends_with(".prisma") {
-            prisma::parse(file, text, &mut schema);
-        }
-    }
+    let schema = prisma::parse(
+        project.texts.iter().filter(|(f, _)| f.ends_with(".prisma")).map(|(f, t)| (f.as_str(), t.as_str())),
+    );
     let mut replay = sql::Replay::default();
     for (file, text) in project.texts.iter().filter(|(f, _)| f.ends_with(".sql")) {
         replay.apply(file, text);
@@ -128,44 +222,70 @@ fn database(project: &Project, model: &mut Model) {
     if !replay.tables.is_empty() || !replay.renames.is_empty() {
         model.sources.insert("sql".to_string());
     }
-    model.renames = replay.renames;
-    if schema.tables.is_empty() {
-        model.tables = replay.tables;
-        model.enums = replay.enums;
-        model.relations = replay.relations;
-    } else {
-        // The schema is the source of truth; migrations only add evidence.
+    model.renames = std::mem::take(&mut replay.renames);
+    if !schema.tables.is_empty() {
         model.sources.insert("prisma".to_string());
         model.tables = schema.tables;
         model.enums = schema.enums;
         model.relations = schema.relations;
+        model.data_links = schema.links;
     }
+    let scripts = js::Scripts::new(project);
+    let evidence = stores::collect(project, &scripts);
+    let store = |file: &str| stores::dialect(&evidence, file, None);
+    let context = orm::Context { scripts: &scripts, store: &store };
+    typeorm::scan(&context, model);
+    mongoose::scan(&context, model);
+    sqlalchemy::scan(project, model, &store);
+    cql::scan(project, model);
+    // The schema is the source of truth; migrations only add evidence.
+    orm::migrations(project, model, replay, |file| stores::dialect(&evidence, file, project.texts.get(file).map(String::as_str)));
+    model.stores = evidence;
+    keys::scan(project, &scripts, model);
 }
 
 fn modules(project: &Project, imports: &Imports, model: &mut Model) {
     let mut modules: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (file, _) in project.code_files() {
+    for file in project.module_files() {
         let module = project.module_of(file);
         model.files.insert(file.clone(), module.clone());
-        let dependencies = modules.entry(module.clone()).or_default();
-        for target in imports.forward.get(file).into_iter().flatten() {
-            let other = project.module_of(target);
-            if other != module {
-                dependencies.insert(other);
-            }
+        model.module_packages.entry(module.clone()).or_insert_with(||
+            project.owner(file).to_owned());
+        modules.entry(module).or_default();
+    }
+    let mut prisma = model.tables.values().filter(|t| t.source == "prisma").map(|t| t.store.clone());
+    let prisma = prisma.next().flatten().filter(|first| prisma.all(|store| store.as_ref() == Some(first)));
+    for (file, module) in &model.files {
+        let dependencies = modules.get_mut(module).unwrap();
+        if model.resources.contains_key(file) {
+            dependencies.insert(DATABASE.to_string());
         }
         for package in imports.external.get(file).into_iter().flatten() {
-            if DATABASE_CLIENTS.contains(&package.as_str()) {
-                dependencies.insert(DATABASE.to_string());
+            let store = stores::npm(package).map(str::to_string);
+            if store.is_none() && !catalog::database_client(package) {
+                continue;
             }
+            // A mapper stands for the database it talks to, when that is known.
+            let store = store.or_else(|| match package.as_str() {
+                "@prisma/client" => prisma.clone(),
+                _ => stores::dialect(&model.stores, file, None),
+            });
+            model.resources.entry(file.clone()).or_default().insert(store.unwrap_or_else(|| package.clone()));
+            dependencies.insert(DATABASE.to_string());
         }
     }
-    let route_files: BTreeMap<String, &str> = model.routes.iter().map(|r| (r.key(), r.file.as_str())).collect();
+    for access in model.document_models.values().flat_map(|doc| &doc.accesses) {
+        if let Some(dependencies) = model.files.get(&access.file).and_then(|module| modules.get_mut(module)) {
+            dependencies.insert(DATABASE.to_string());
+        }
+    }
+    let route_files: BTreeMap<String, &str> = model.routes.iter().filter(|r| r.http_target())
+        .map(|r| (r.key(), r.file.as_str())).collect();
     for call in &model.client_calls {
         let Some(file) = call.route.as_ref().and_then(|key| route_files.get(key)) else { continue };
-        let server = project.package_of(file).map(|p| p.name.clone()).unwrap_or_default();
+        let server = project.owner(file);
         let client = project.module_of(&call.file);
-        if project.package_of(&call.file).map(|p| &p.name) != Some(&server) {
+        if project.owner(&call.file) != server {
             modules.entry(client).or_default().insert(format!("{server} (HTTP)"));
         }
     }
@@ -178,7 +298,7 @@ fn findings(project: &Project, imports: &Imports, model: &mut Model) {
     let page_packages: BTreeSet<String> =
         model.pages.iter().filter_map(|p| project.package_of(&p.file)).map(|p| p.dir.clone()).collect();
     for (file, packages) in &imports.external {
-        let Some(client) = packages.iter().find(|p| DATABASE_CLIENTS.contains(&p.as_str())) else { continue };
+        let Some(client) = packages.iter().find(|p| catalog::database_client(p)) else { continue };
         let in_page_package = project.package_of(file).is_some_and(|p| page_packages.contains(&p.dir));
         let has_api = !model.routes.is_empty();
         if in_page_package && has_api {
@@ -190,13 +310,13 @@ fn findings(project: &Project, imports: &Imports, model: &mut Model) {
             });
         }
     }
-    let reached: BTreeSet<&str> = model.navigation.iter().map(|n| n.to.as_str()).collect();
+    let reached: BTreeSet<_> = model.navigation.iter().map(|n| (&n.package, &n.to)).collect();
     for page in &model.pages {
-        if page.path != "/" && !reached.contains(page.path.as_str()) {
+        if !page.file.ends_with(".dart") && page.path != "/" && !reached.contains(&(&page.package, &page.path)) {
             model.findings.push(Finding {
                 kind: "orphan-page".to_string(),
                 severity: "low".to_string(),
-                subject: page.path.clone(),
+                subject: page.subject().to_owned(),
                 detail: format!("No link or navigation reaches {}", page.file),
             });
         }
@@ -205,28 +325,65 @@ fn findings(project: &Project, imports: &Imports, model: &mut Model) {
 }
 
 pub fn run(args: &[&str]) -> Result<(), String> {
+    if let [root, "--session", "--out", file] = args {
+        return session::run(Path::new(root), file);
+    }
+    if args == ["--workspace-links"] { return workspace::run(); }
     if let ["diff", rest @ ..] = args {
         return run_diff(rest);
     }
-    let mut root = ".";
+    let mut root = None;
     let mut format = "json";
     let mut view = "all";
     let mut out = None;
+    let mut check = false;
+    let mut setup = assistance::Options::default();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match *arg {
             "--format" => format = rest.next().copied().ok_or(USAGE)?,
             "--view" => view = rest.next().copied().ok_or(USAGE)?,
             "--out" => out = Some(rest.next().copied().ok_or(USAGE)?),
+            "--check-config" => check = true,
+            "--scan-status" | "--assist-plan" | "--assist" | "--assist-efforts" | "--workspace-plan" | "--workspace-assist" => {
+                if setup.action.replace(arg).is_some() { return Err(USAGE.to_string()); }
+            }
+            "--model" if setup.model.is_none() => setup.model = Some(rest.next().copied().ok_or(USAGE)?),
+            "--effort" if setup.effort.is_none() => setup.effort = Some(rest.next().copied().ok_or(USAGE)?),
+            "--agent" if setup.agent.is_none() => setup.agent = Some(rest.next().copied().ok_or(USAGE)?),
+            "--plan-id" if setup.plan_id.is_none() => setup.plan_id = Some(rest.next().copied().ok_or(USAGE)?),
+            "--peer" => setup.peers.push(rest.next().copied().ok_or(USAGE)?),
+            "--incremental" if !setup.incremental => setup.incremental = true,
+            "--workspace-context" if setup.context.is_none() => setup.context = Some(rest.next().copied().ok_or(USAGE)?),
             "--help" | "-h" => {
                 println!("{USAGE}");
                 return Ok(());
             }
-            value if !value.starts_with('-') => root = value,
+            value if !value.starts_with('-') && root.is_none() => root = Some(value),
             _ => return Err(USAGE.to_string()),
         }
     }
-    let model = build(Path::new(root))?;
+    let root = Path::new(root.unwrap_or("."));
+    if setup != assistance::Options::default() {
+        if check || out.is_some() || format != "json" || view != "all" { return Err(USAGE.to_string()); }
+        return assistance::run(root, setup);
+    }
+    if check {
+        if !root.join(".owlr/project.json").is_file() {
+            return Err("Missing .owlr/project.json".to_string());
+        }
+        let mut inventory = inventory::Inventory::discover(root).map_err(|e| e.to_string())?;
+        let config = config::Config::load(root, &mut inventory, &mut BTreeMap::new());
+        if !config.warnings.is_empty() { return Err(config.warnings.join("\n")); }
+        println!("Valid project configuration ({} components)", config.components.len());
+        return Ok(());
+    }
+    if format == "inventory" {
+        let tree = inventory::Inventory::discover(root).map_err(|e| format!("{}: {e}", root.display()))?;
+        return write(out, &(tree.json(root)? + "\n"));
+    }
+    assistance::require(root)?;
+    let model = build(root)?;
     let text = match format {
         "json" => serde_json::to_string_pretty(&model).map_err(|e| e.to_string())? + "\n",
         "mermaid" => mermaid::render(&model, view)?,
