@@ -424,6 +424,15 @@ another program consumes the output.
 | `owlr map [ROOT] [--format json\|mermaid] [--view all\|architecture\|data\|pages] [--out FILE]` | Print the project structure: modules, database, pages, routes. |
 | `owlr map diff OLD.json NEW.json [--format text\|json]` | Compare two structure snapshots. |
 
+#### Collect Open Tabs (VS Code)
+
+You can group and set aside open editor tabs at any time—even without an active agent session:
+
+1. Run **Owlr AI: Collect Open Tabs**.
+2. Select `src/cart.ts` and `src/checkout.ts` in the picker and confirm the selection.
+3. Enter `Checkout review` and confirm. Only the selected, saved, unpinned workspace file tabs close. Unselected, dirty and pinned tabs stay open.
+4. Reopen `src/checkout.ts` from **Last AI Changes** or **Owlr AI: Browse Change Groups**.
+
 ### Project map
 
 `owlr map` builds a structural view of a project without any AI: the modules
