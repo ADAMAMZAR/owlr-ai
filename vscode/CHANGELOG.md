@@ -4,6 +4,7 @@
 
 ### Added
 
+- Toggle AI Blame to see gutter markers and hover details for verified edits from followed agents. Filter markers by agent independently of Live Follow.
 - In the map's **Last AI Changes** list, select a single prompt or **Entire chat** to see the net changes across prompts. A read without a prompt ID no longer hides the latest prompt's changes in that chat.
 - **Last AI Changes** starts with the latest chat, so the files an agent read before its first change stay listed. Choose **Latest prompt** to see only the prompt being answered. The choice stays when you switch agent or folder.
 - Live Impact lists the files that Claude Code reads with its own Read tool, grouped with the prompt being answered. Run `owlr init` again to update the Claude Code hook.

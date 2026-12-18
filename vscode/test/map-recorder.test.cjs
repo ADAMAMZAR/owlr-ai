@@ -61,6 +61,21 @@ test("a partial restoration across a repeated line uses the full span without sa
     }
 });
 
+test("Live Impact keeps API line ranges for verified file creations and hides stale ones", async t => {
+    const { root, log, recorder, write } = setup(t);
+    write("route.ts", "handler\r\nbody\r\n");
+    write("stale.ts", "handler\nmanual\n");
+    await recorder.event(root, patch(root, "*** Add File: route.ts\n+handler\n+body\n*** Add File: stale.ts\n+handler"), codex);
+    for (const history of [log.snapshot(), log.chatSnapshot()]) {
+        const files = new Map(history[0].files.map(file => [file.file, file]));
+        assert.deepEqual(files.get("route.ts").ranges, [[0, 1]]);
+        assert.equal(files.get("route.ts").plus, 2);
+        assert.equal(files.get("stale.ts").write, "added");
+        assert.equal(files.get("stale.ts").ranges, undefined);
+        assert.doesNotMatch(JSON.stringify(history), /handler|manual/);
+    }
+});
+
 test("one edit reported twice counts once and keeps its lines", async t => {
     const { root, log, recorder, write } = setup(t);
     const file = write("one.ts", "a\nb\nnew\n");

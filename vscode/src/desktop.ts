@@ -4,7 +4,7 @@ import * as vscode from "vscode";
 import { codexHome, fileKey, owlrCommand } from "./codex-hooks";
 import { CodexConnection } from "./codex-client";
 import { CodexThread } from "./codex-origin";
-import { desktopUpdate, FileChange } from "./patch";
+import { desktopAddition, desktopUpdate, FileChange } from "./patch";
 import { isInside } from "./workspace";
 
 type DesktopItem = {
@@ -165,10 +165,11 @@ export function followDesktop(folder: vscode.WorkspaceFolder, root: string, clie
                                 titles.set(group, editTitle(first?.data ?? [], turnId, completedAtMs));
                             }
                             if (disposed || !following()) return;
-                            const change = c.kind.type === "add" ? { path: file, added: true, hunks: [] } : desktopUpdate(file, c.diff);
-                            // Live Impact records every edit. Only the window that follows it opens the file.
-                            record(change, thread, group);
-                            if (!await accept(thread, file, group, titles.get(group)) || disposed || !following()) continue;
+                            const change = c.kind.type === "add" ? desktopAddition(file, c.diff) : desktopUpdate(file, c.diff);
+                            // A completed add without its contents still belongs on the map.
+                            // Replay and line attribution require the creation receipt.
+                            record(change ?? { path: file, added: true, hunks: [] }, thread, group);
+                            if (!change || !await accept(thread, file, group, titles.get(group)) || disposed || !following()) continue;
                             emit(change, thread, group, item.id, titles.get(group));
                         }
                     }

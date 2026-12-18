@@ -156,6 +156,16 @@ filter icon to review the groups of one or more agents.
 
 ![owlr init finds Claude Code and Codex and installs their hooks](https://raw.githubusercontent.com/JJordan0C/owlr-ai/main/docs/init.gif)
 
+### AI Blame
+
+Run **Owlr AI: Toggle AI Blame** to show gutter markers for verified edits
+Owlr observed while following agents. Hover over a marked line to see the
+agent, edit group and time. **Owlr AI: Filter AI Blame Agents** changes which
+markers you see without changing who you follow or how edits replay.
+
+Owlr saves markers locally in the workspace state. It hides markers when it
+cannot verify the file contents and leaves manual edits unmarked.
+
 ## Requirements
 
 - **Claude Code**, **Codex** (CLI or Desktop), **Gemini CLI** or **Antigravity Desktop** with Gemini.
