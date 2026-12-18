@@ -15,6 +15,10 @@
 
 - Browse Change Groups shows each group's file count, like the Last AI Changes view.
 
+### Fixed
+
+- Project Map now preserves `--` inside SQL strings and keeps foreign key relationships intact when a migration renames a table.
+
 ## 0.1.27 - 2026-12-15
 
 ### Added
