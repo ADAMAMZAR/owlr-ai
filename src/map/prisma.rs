@@ -217,7 +217,10 @@ fn columns(arguments: &str) -> Vec<String> {
     let mut depth = 0;
     for c in rest.chars() {
         match c {
-            ']' if depth == 0 => break,
+            ']' if depth == 0 => {
+                names.retain(|name| !name.is_empty());
+                return names;
+            }
             '(' => depth += 1,
             ')' => depth -= 1,
             ',' if depth == 0 => names.push(String::new()),
@@ -225,8 +228,8 @@ fn columns(arguments: &str) -> Vec<String> {
             _ => {}
         }
     }
-    names.retain(|name| !name.is_empty());
-    names
+    // An unfinished list cannot establish a key or a relation.
+    Vec::new()
 }
 
 fn text(arguments: &str) -> Option<String> {
@@ -441,5 +444,26 @@ model Tag {
         let schema = parse([("a/prisma/schema.prisma", a.as_str()), ("b/prisma/schema.prisma", b.as_str())].into_iter());
         assert_eq!(schema.tables["User"].store.as_deref(), Some("MySQL"));
         assert_eq!(schema.tables["User (b/prisma)"].store.as_deref(), Some("MongoDB"));
+    }
+
+    #[test]
+    fn does_not_panic_when_closing_bracket_precedes_opening_bracket() {
+        let schema = one(r#"
+model User {
+  id Int @id
+}
+model Post {
+  id     Int  @id
+  userId Int
+  user   User @relation("fields: legacy]", fields: [userId], references: [id])
+}
+"#);
+        assert_eq!(schema.tables["Post"].columns.len(), 2);
+        assert_eq!(
+            schema.relations,
+            [Relation { from: "Post.userId".into(), to: "User.id".into(), on_delete: None }]
+        );
+        assert_eq!(links(&schema), ["Post.userId N:1 User"]);
+        assert!(list(r#""fields: legacy]", fields: [userId"#, "fields:").is_empty());
     }
 }
