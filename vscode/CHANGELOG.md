@@ -15,6 +15,10 @@
 
 - Browse Change Groups shows each group's file count, like the Last AI Changes view.
 
+### Fixed
+
+- Project Map no longer crashes when a Prisma relation name contains a closing bracket before the field list.
+
 ## 0.1.27 - 2026-12-15
 
 ### Added
