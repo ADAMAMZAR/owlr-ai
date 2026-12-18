@@ -32,6 +32,37 @@ test("a group gets the commit that changed every file to its recorded contents",
     assert.equal(await groupCommit(files, readGit), undefined);
 });
 
+test("a group matches paths with spaces and non-ASCII characters exactly", async () => {
+    const names = ["src/order details.ts", "src/caffè.ts"];
+    const files = names.map(name => ({
+        repo: "/project", name, base: "before", digest: createHash("sha256").update(name + "\n").digest("hex")
+    }));
+    const changed = {
+        partial: ["src/order details.ts"],
+        "other-folder": ["src/order details.ts", "vendor/src/caffè.ts"],
+        matched: ["src/caffè.ts", "README.md", "src/order details.ts"]
+    };
+    const logPaths = [], blobs = [];
+    const readGit = async (_repo, command, ...args) => {
+        switch (command) {
+            case "log":
+                logPaths.push(args.slice(args.indexOf("--") + 1));
+                return "partial\nother-folder\nmatched\n";
+            case "diff-tree":
+                assert.ok(args.includes("-z"));
+                return changed[args.at(-1)].map(name => name + "\0").join("");
+            case "cat-file":
+                // Each blob holds its own path, so the digest only matches when the path is exact.
+                blobs.push(args.at(-1));
+                return args.at(-1).slice(args.at(-1).indexOf(":") + 1) + "\n";
+            default: throw Error(command);
+        }
+    };
+    assert.equal(await groupCommit(files, readGit), "matched");
+    assert.ok(logPaths[0].includes("src/order details.ts"));
+    assert.deepEqual(blobs, ["matched:src/order details.ts", "matched:src/caffè.ts"]);
+});
+
 test("Last AI Changes scopes stored groups, mixed edits and the last badge to open folders", async t => {
     const Module = require("node:module");
     const path = require("node:path");
