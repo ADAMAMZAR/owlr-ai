@@ -92,6 +92,7 @@
 - A broken CodeGraph index no longer blocks native map scans. Owlr checks indexed routes and handlers against the source files, including non-JavaScript files.
 - Project Map file nodes can now be focused with the keyboard, expose accessible names, and open their files with Enter or Space.
 - Project Map no longer crashes when a Prisma relation name contains a closing bracket before the field list.
+- Project Map now preserves `--` inside SQL strings and keeps foreign key relationships intact when a migration renames a table.
 
 ## 0.1.27 - 2026-12-15
 

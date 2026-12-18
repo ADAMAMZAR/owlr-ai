@@ -47,16 +47,18 @@ impl Token {
 }
 
 pub(super) fn tokenize(sql: &str) -> Vec<Token> {
-    let without_comments: String =
-        sql.lines().map(|line| line.split("--").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
-    let chars: Vec<char> = without_comments.chars().collect();
+    let chars: Vec<char> = sql.chars().collect();
     let mut tokens = Vec::new();
     let (mut i, mut counted, mut line) = (0, 0, 1);
     while i < chars.len() {
         let c = chars[i];
         line += chars[counted..i].iter().filter(|&&c| c == '\n').count();
         counted = i;
-        if c.is_whitespace() {
+        if c == '-' && chars.get(i + 1) == Some(&'-') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c.is_whitespace() {
             i += 1;
         } else if c == '/' && chars.get(i + 1) == Some(&'*') {
             i += 2;
@@ -236,6 +238,7 @@ impl Replay {
                         }
                     }
                     self.tables.insert(new_name, entry);
+                    self.relations.sort();
                 }
                 return;
             }
@@ -570,5 +573,58 @@ CREATE UNIQUE INDEX folded ON users (lower(email));"#,
         assert!(is_schema_file("apps/api/prisma/migrations/0001_init/migration.sql"));
         assert!(is_schema_file("db/schema.sql"));
         assert!(!is_schema_file("scripts/seed.sql"));
+    }
+
+    #[test]
+    fn double_dash_inside_string_literal_does_not_corrupt_following_statements() {
+        let mut replay = Replay::default();
+        replay.apply(
+            "m/0001/migration.sql",
+            r#"
+CREATE TABLE "Setting" (
+    "id" INT PRIMARY KEY,
+    "placeholder" TEXT NOT NULL DEFAULT '--', -- ignore 'unclosed
+    "label" TEXT NOT NULL
+);
+/* -- keep counting lines */
+CREATE TABLE "Audit" ("id" INT PRIMARY KEY);
+"#,
+        );
+        assert_eq!(
+            columns(&replay, "Setting"),
+            [
+                ("id".into(), "INT".into(), false),
+                ("placeholder".into(), "TEXT".into(), false),
+                ("label".into(), "TEXT".into(), false),
+            ]
+        );
+        assert_eq!(replay.tables["Audit"].line, 8);
+    }
+
+    #[test]
+    fn table_rename_updates_existing_relations() {
+        let mut replay = Replay::default();
+        replay.apply(
+            "m/0001/migration.sql",
+            r#"
+CREATE TABLE "Org" ("id" INT PRIMARY KEY);
+CREATE TABLE "User" ("id" INT PRIMARY KEY, "org_id" INT REFERENCES "Org"("id"));
+CREATE TABLE "Post" ("id" INT PRIMARY KEY, "author_id" INT REFERENCES "User"("id") ON DELETE CASCADE);
+"#,
+        );
+        replay.apply("m/0002/migration.sql", r#"ALTER TABLE "User" RENAME TO "Account";"#);
+        assert!(!replay.tables.contains_key("User"));
+        assert!(replay.tables.contains_key("Account"));
+        assert_eq!(
+            replay.relations,
+            [
+                Relation { from: "Account.org_id".into(), to: "Org.id".into(), on_delete: None },
+                Relation {
+                    from: "Post.author_id".into(),
+                    to: "Account.id".into(),
+                    on_delete: Some("Cascade".into()),
+                },
+            ]
+        );
     }
 }
