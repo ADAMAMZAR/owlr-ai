@@ -2,6 +2,29 @@
 
 Run `owlr --help` for the command guide or `owlr <command> --help` for syntax.
 
+## Setup and version
+
+`owlr init` and `owlr setup` change local agent setup. They write hooks and
+agent configuration for your user account. `owlr status`, `owlr agents --json`
+and `owlr --version` are read-only checks. See [Setup](setup.md#agent-preferences)
+for agent-specific instructions.
+
+| Command | Purpose |
+| --- | --- |
+| `owlr init` | Discover agents and choose which ones to set up. Needs an interactive terminal: use the arrow keys and Space to select agents. |
+| `owlr init --all` | Set up every detected agent without a prompt, for example in a script. |
+| `owlr setup --agent NAME` | Set up one agent: `codex`, `claude-code` or `antigravity`. |
+| `owlr --version` (or `-V`) | Print the CLI version, for example `owlr 1.2.3`. Read-only. |
+| `owlr --version --json` | Print the version and build label as JSON. Read-only. |
+
+`owlr --version --json` prints an object such as
+`{"build":"release","version":"1.2.3"}`. `version` is the CLI release.
+`build` says where the binary came from: `release` for a published build,
+`source` for a standalone Cargo release build, `test` for a debug build, or
+the name set in `OWLR_BUILD` when it was compiled (see
+[Development](development.md)). The VS Code extension reads both fields to
+show which CLI it found.
+
 ## Commands
 
 | Command | Purpose |
