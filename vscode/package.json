@@ -158,6 +158,7 @@
     "test": "npm run build && node --test test/*.test.cjs",
     "test:host": "npm run build && node test/host/run.cjs",
     "test:host:map": "npm run build && node test/host/run.cjs --map",
+    "test:host:attribution": "npm run build && node test/host/run-attribution.cjs",
     "demo:map": "npm run build && node test/host/run.cjs --demo-map",
     "vscode:prepublish": "npm run build"
   },

@@ -44,6 +44,20 @@ cargo test --locked && cargo clippy --all-targets --locked
 cd vscode && npm ci && npm test            # builds with tsc, then node --test
 ```
 
+`npm test` does not need VS Code. The AI Blame host tests do: they launch an
+isolated VS Code window with a temporary workspace, user settings and home
+folder, and remove them afterwards. Set `VSCODE_EXECUTABLE` to the editor
+program itself, such as `Code.exe` on Windows or `code` inside the extracted
+Linux archive. The `code` launcher script on `PATH` exits before the tests
+run. Then run them from `vscode/`:
+
+```bash
+VSCODE_EXECUTABLE=/path/to/VSCode-linux-x64/code npm run test:host:attribution
+```
+
+The command builds the extension first and exits with a non-zero status if the
+suite fails or VS Code cannot be started.
+
 For Project Map, the extension uses the bundled CLI so both sides speak the
 same protocol. A development host looks in `target/debug` first. The universal
 package and other extension commands check `~/.cargo/bin` (or `$CARGO_HOME/bin`),
