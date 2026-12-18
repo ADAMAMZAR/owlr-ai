@@ -274,31 +274,107 @@ fn code(line: &str) -> &str {
     line
 }
 
-/// `@relation("Name", fields: [a], references: [b], onDelete: Cascade)`. Only
-/// the side that holds the foreign key has `fields`.
-fn side(model: &str, target: &str, ty: &str, attributes: &str) -> Side {
-    let arguments = attributes.find("@relation(").map_or("", |at| &attributes[at + "@relation(".len()..]);
-    let before_lists = arguments.split('[').next().unwrap_or("");
-    Side {
-        model: model.to_string(),
-        target: target.to_string(),
-        name: text(before_lists),
-        list: ty.ends_with("[]"),
-        optional: ty.ends_with('?'),
-        fields: list(arguments, "fields:"),
-        references: list(arguments, "references:"),
-        on_delete: arguments.find("onDelete:").and_then(|at| {
-            arguments[at + "onDelete:".len()..]
-                .trim_start()
-                .split(|c: char| !c.is_alphanumeric())
-                .next()
-                .map(str::to_string)
-        }),
-    }
+/// Emit only characters outside Prisma strings, respecting escaped quotes and slashes.
+fn unquoted(source: &str) -> impl Iterator<Item = (usize, char)> {
+    let mut quoted = false;
+    let mut escaped = false;
+    source.char_indices().filter_map(move |(at, c)| {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                quoted = false;
+            }
+            return None;
+        }
+        if c == '"' {
+            quoted = true;
+            None
+        } else {
+            Some((at, c))
+        }
+    })
 }
 
-fn list(arguments: &str, key: &str) -> Vec<String> {
-    arguments.find(key).map_or_else(Vec::new, |at| columns(&arguments[at + key.len()..]))
+fn relation_arguments(attributes: &str) -> impl Iterator<Item = &str> {
+    let arguments = unquoted(attributes)
+        .find_map(|(at, c)| if c == '@' { attributes[at..].strip_prefix("@relation(") } else { None })
+        .unwrap_or("");
+    let mut start = 0;
+    let mut parens: usize = 0;
+    let mut lists: usize = 0;
+    let mut ended = false;
+    unquoted(arguments).filter_map(move |(at, c)| {
+        if ended {
+            return None;
+        }
+        match c {
+            '(' => parens += 1,
+            ')' if parens == 0 => {
+                ended = true;
+                return (lists == 0).then(|| arguments[start..at].trim());
+            }
+            ')' => parens -= 1,
+            '[' => lists += 1,
+            ']' => lists = lists.saturating_sub(1),
+            ',' if parens == 0 && lists == 0 => {
+                let argument = arguments[start..at].trim();
+                start = at + 1;
+                return Some(argument);
+            }
+            _ => {}
+        }
+        None
+    })
+}
+
+fn relation_name(value: &str) -> Option<&str> {
+    let value = value.strip_prefix('"')?;
+    let mut escaped = false;
+    for (at, c) in value.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            return value[at + 1..].trim().is_empty().then_some(&value[..at]);
+        }
+    }
+    None
+}
+
+/// Only the side that holds the foreign key has fields.
+fn side(model: &str, target: &str, ty: &str, attributes: &str) -> Side {
+    let mut side = Side {
+        model: model.to_string(),
+        target: target.to_string(),
+        name: None,
+        list: ty.ends_with("[]"),
+        optional: ty.ends_with('?'),
+        fields: Vec::new(),
+        references: Vec::new(),
+        on_delete: None,
+    };
+    for argument in relation_arguments(attributes) {
+        if let Some(name) = relation_name(argument) {
+            side.name = Some(name.to_string());
+            continue;
+        }
+        let Some((key, value)) = argument.split_once(':') else { continue };
+        let value = value.trim();
+        match key.trim() {
+            "name" => side.name = relation_name(value).map(str::to_string),
+            "fields" if value.starts_with('[') => side.fields = columns(value),
+            "references" if value.starts_with('[') => side.references = columns(value),
+            "onDelete" if !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric()) => {
+                side.on_delete = Some(value.to_string());
+            }
+            _ => {}
+        }
+    }
+    side
 }
 
 #[cfg(test)]
@@ -343,6 +419,45 @@ model Cart {
             schema.links.iter().map(|l| format!("{}.{} {} {}", l.from, l.fields.join("+"), l.cardinality, l.to)).collect();
         links.sort();
         links
+    }
+
+    #[test]
+    fn quoted_relation_names_do_not_supply_named_arguments() {
+        let schema = one(r#"
+model User {
+  id Int @id
+  written Post[] @relation("references: legacy")
+  editing Post[] @relation("onDelete: NoAction [archived]")
+}
+model Post {
+  id Int @id
+  userId Int
+  editorId Int
+  user User @relation("references: legacy", fields: [userId], references: [id])
+  editor User @relation("onDelete: NoAction [archived]", fields: [editorId], references: [id], onDelete: Restrict)
+}
+"#);
+        assert_eq!(
+            schema.relations,
+            [
+                Relation { from: "Post.editorId".into(), to: "User.id".into(), on_delete: Some("Restrict".into()) },
+                Relation { from: "Post.userId".into(), to: "User.id".into(), on_delete: None },
+            ]
+        );
+        let editor = side(
+            "Post", "User", "User",
+            r#"@relation("onDelete: NoAction [archived]", fields: [editorId], references: [id], onDelete: Restrict)"#,
+        );
+        assert_eq!(editor.name.as_deref(), Some("onDelete: NoAction [archived]"));
+    }
+
+    #[test]
+    fn relation_ends_before_other_attributes_and_preserves_escaped_quotes() {
+        let attributes = r#"@relation(name: "said \"hi\" [old]", fields: [a], references: [b]) @map("onDelete: Cascade")"#;
+        let relation = side("A", "B", "B", attributes);
+        assert_eq!(relation.name.as_deref(), Some(r#"said \"hi\" [old]"#));
+        assert_eq!(relation.references, ["b"]);
+        assert_eq!(relation.on_delete, None);
     }
 
     #[test]
@@ -464,6 +579,6 @@ model Post {
             [Relation { from: "Post.userId".into(), to: "User.id".into(), on_delete: None }]
         );
         assert_eq!(links(&schema), ["Post.userId N:1 User"]);
-        assert!(list(r#""fields: legacy]", fields: [userId"#, "fields:").is_empty());
+        assert!(side("Post", "User", "User", r#"@relation("fields: legacy]", fields: [userId)"#).fields.is_empty());
     }
 }

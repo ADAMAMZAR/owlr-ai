@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project Map correctly reads Prisma relation fields and delete actions when a quoted relation name contains argument-like text.
+
 ## 0.1.28 - 2026-12-18
 
 ### Getting started with this release
