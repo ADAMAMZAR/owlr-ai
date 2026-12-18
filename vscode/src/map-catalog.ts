@@ -114,7 +114,7 @@ class Catalog {
 
     private target(e: Entry): Location { return { catalog: this.view, pkg: e.pkg, section: e.section, item: e.id }; }
 
-    search(query: string, offset: number, protocol?: string) {
+    search(query: string, offset: number, protocol?: string, limit = 8) {
         const files: string[] = [], targets: Location[] = [], matchedSymbols: string[] = [];
         const words = query.toLowerCase().trim().split(/\s+/);
         let total = 0;
@@ -123,7 +123,7 @@ class Catalog {
             if (protocol && protocol !== transport) continue;
             const haystack = [e.label, e.detail, e.pkg, ...e.files, transport === "ws" ? "websocket" : transport].join(" ").toLowerCase();
             if (!words.every(w => haystack.includes(w))) continue;
-            if (total++ < offset || files.length === 8) continue;
+            if (total++ < offset || files.length >= limit) continue;
             files.push(e.file);
             matchedSymbols.push(e.label);
             const target = this.target(e);

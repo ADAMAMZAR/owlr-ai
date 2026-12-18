@@ -37,6 +37,26 @@ window.createMapInspector = function (send, scope, reveal, focus, elements, navi
         b.addEventListener("click", action);
         return b;
     }
+    /** The badges on the map can be hidden from the footer. The warnings stay readable here. */
+    function warnings(items) {
+        add(content, "h3", "", "Warnings · " + items.length);
+        const list = add(content, "div", "ins-warnings", "");
+        const names = new Map([["orphan-page", "Page without incoming links"], ["layer-violation", "Direct database access"]]);
+        let next = 0;
+        function more() {
+            for (const item of items.slice(next, next + 5)) {
+                const row = add(list, "div", "ins-ref", "");
+                const split = item.indexOf(": ");
+                const kind = split < 0 ? item : item.slice(0, split);
+                add(row, "strong", "uncertain", names.get(kind) ?? kind);
+                if (split >= 0) add(row, "div", "", item.slice(split + 2));
+                next++;
+            }
+            if (next === items.length) show.remove();
+        }
+        const show = button(content, "Show more warnings", more, "ins-link");
+        more();
+    }
     function render(message, roots) {
         const { data, id, revision, peer, filter } = message;
         if (!selection || revision !== scope().revision || id !== selection.id || peer !== selection.peer ||
@@ -58,6 +78,7 @@ window.createMapInspector = function (send, scope, reveal, focus, elements, navi
             button(actions, data.personalNote ? "Edit note" : "Add note", () => send({ type: "note", ...scope(), id: node.id }));
             if (data.personalNote) add(content, "div", "ins-note", "Personal · " + data.personalNote);
         }
+        if (!peer && node.findings?.length) warnings(node.findings);
         for (const note of data.notes) add(content, "div", "ins-note", note);
         if (data.resources?.length) {
             add(content, "h3", "", "Infrastructure connections");

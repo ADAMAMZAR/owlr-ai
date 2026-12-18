@@ -184,7 +184,7 @@ fn agent_report(agent: &str, mode: Mode) -> io::Result<()> {
             "CLAUDE_CONFIG_DIR",
             ".claude",
             "settings.json",
-            "^(Edit|Write)$",
+            hooks::CLAUDE_TOOLS,
         ),
         _ => {
             return Err(io::Error::other(

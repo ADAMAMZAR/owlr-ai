@@ -198,11 +198,11 @@ export class Infrastructure {
         return unit ? unit.product : undefined;
     }
 
-    search(infra: Board, query: string, offset: number) {
+    search(infra: Board, query: string, offset: number, limit = 8) {
         const q = query.trim().toLowerCase();
         const matches = (this.boards.get(infra) ?? []).filter(({ resource: r }) =>
             [r.kind, r.name, r.file, r.namespace, r.runs?.component, ...(r.images ?? []), ...(r.ports ?? [])].join(" ").toLowerCase().includes(q));
-        const hits = matches.slice(offset, offset + 8);
+        const hits = matches.slice(offset, offset + limit);
         return { noun: "resource", total: matches.length, files: hits.map(e => e.resource.file),
             matchedSymbols: hits.map(({ resource: r }) => r.kind + " · " + r.name),
             targets: hits.map(e => ({ infra, item: e.id })) };

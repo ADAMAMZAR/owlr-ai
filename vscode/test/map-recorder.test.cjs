@@ -12,8 +12,8 @@ function setup(t) {
     const roots = ["app", "other"].map(name => path.join(base, name));
     roots.forEach(root => fs.mkdirSync(root));
     const [root, other] = roots, log = new ImpactLog();
-    const recorder = new ImpactRecorder(() => roots, log, (folder, task, file, agent, op, edits, contents) =>
-        log.record(folder, task, agent, file, op, Date.now(), edits, contents));
+    const recorder = new ImpactRecorder(() => roots, log, (folder, task, file, agent, op, edits, contents, session) =>
+        log.record(folder, task, agent, file, op, Date.now(), edits, contents, session));
     const write = (name, text, folder = root) => {
         fs.writeFileSync(path.join(folder, name), text);
         return path.join(folder, name);
@@ -45,6 +45,20 @@ test("agents that work at the same time are all recorded, each in its own root",
     // A Desktop reader keeps to the files of its own folder.
     await recorder.change(root, root, { path: outside, added: false, hunks: [] }, "Codex Desktop", codex, "thread/desktop");
     assert.equal(tasks()["other:thread/desktop"], undefined);
+});
+
+test("a partial restoration across a repeated line uses the full span without saving its text", async t => {
+    const { root, log, recorder, write } = setup(t);
+    const edit = (before, after) => recorder.change(root, root,
+        { path: write("demo.ts", after), added: false, hunks: [], before }, "Codex", codex, "thread/turn");
+    await edit("original\nshared\nold\n", "shared\nold\n");
+    await edit("shared\nold\n", "shared\noriginal\nshared\nnew\n");
+    for (const history of [log.snapshot(), log.chatSnapshot()]) {
+        const [file] = history[0].files;
+        assert.deepEqual([file.plus, file.minus], [2, 1]);
+        assert.doesNotMatch(JSON.stringify(history), /original|shared/);
+        for (const h of file.digests) for (const hash of [...h.inserted, ...h.removed]) assert.match(hash, /^[\w-]{16}$/);
+    }
 });
 
 test("one edit reported twice counts once and keeps its lines", async t => {
@@ -107,6 +121,23 @@ test("a task shows the net result: a file created and deleted, or edited back, h
         { nodes: [{ ...peer, id: "root:0", root }, peer], edges: [], groups: [], width: 600, height: 100 }, 0, roots);
     assert.deepEqual(workspace.marks.map(m => m.slice(0, 2)), [["root:1", "edited"], ["root:0", "edited"]]);
     assert.deepEqual([workspace.rows.length, workspace.rows.every(r => r.rootName), workspace.summary], [3, true, "3 changed · 0 potential dependents"]);
+});
+
+test("previews use the active Codex turn when known, otherwise stay in their chat", async t => {
+    const { root, log, recorder, write } = setup(t);
+    const file = write("one.ts", "new\n");
+    const preview = { kind: "preview", reason: "read", path: file, thread_id: "thread" };
+    const active = async thread => { assert.equal(thread, "thread"); return "turn"; };
+    await recorder.event(root, patch(root, "*** Update File: one.ts\n@@\n-old\n+new"), codex);
+    await recorder.event(root, preview, codex, { active });
+    assert.equal(log.snapshot().length, 1);
+    assert.equal(log.snapshot()[0].files[0].write, "edited");
+    await recorder.event(root, preview, codex, { active: async () => undefined });
+    await recorder.event(root, { ...preview, thread_id: "child", turn_id: "other", agent_id: "child" },
+        { ...codex, subagent: "child" }, { active });
+    assert.deepEqual(log.snapshot().map(t => t.id), ["child/other", "session:codex/thread", "thread/turn"]);
+    assert.equal(log.chatSnapshot().length, 1);
+    assert.equal(log.chatSnapshot()[0].files[0].write, "edited");
 });
 
 test("the pieces of an edit being written are one preparation", t => {

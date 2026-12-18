@@ -213,3 +213,24 @@ test("remaining counts down to zero as the replay is played", () => {
     assert.equal(replay.remaining, 0);
     assert.ok(steps >= 3);
 });
+
+test("two full texts become the shortest line edits, in post-edit offsets", () => {
+    const { diffLines, textLines } = require("../out/patch");
+    const before = textLines("a\nb\nc\nd\ne\nf\n"), after = textLines("﻿a\r\nB\r\nc\r\nd\r\nx\r\ny\r\ne\r\n");
+    assert.deepEqual(diffLines(before, after), [
+        { start: 1, removed: ["b"], inserted: ["B"] },
+        { start: 4, removed: [], inserted: ["x", "y"] },
+        { start: 7, removed: ["f"], inserted: [] }
+    ]);
+    assert.deepEqual(diffLines(before, before), []);
+    assert.deepEqual(diffLines([], ["new"]), [{ start: 0, removed: [], inserted: ["new"] }]);
+    // Applying the edits in order turns one text into the other.
+    const random = n => Array.from({ length: n }, (_, i) => String((i * 7919) % 13));
+    const one = random(300), two = random(310).map((l, i) => i % 9 ? l : l + "!");
+    const lines = [...one];
+    for (const { start, removed, inserted } of diffLines(one, two)) lines.splice(start, removed.length, ...inserted);
+    assert.deepEqual(lines, two);
+    // Texts too different to compare cheaply are one replacement of the changed middle.
+    const wide = Array.from({ length: 4000 }, (_, i) => "a" + i), other = Array.from({ length: 4000 }, (_, i) => "b" + i);
+    assert.deepEqual(diffLines(["head", ...wide, "tail"], ["head", ...other, "tail"]), [{ start: 1, removed: wide, inserted: other }]);
+});

@@ -10,6 +10,19 @@ pub(super) const EVENTS: [&str; 5] = [
     "PostToolUse",
 ];
 
+/// Claude Code tools whose completion Owlr receives. Reads let Live Impact show
+/// what a prompt looked at before its first edit.
+pub(super) const CLAUDE_TOOLS: &str = "^(Edit|Write|Read)$";
+
+/// Matchers that earlier versions installed. A group that holds only Owlr's
+/// handler is updated in place, so one call is never reported twice.
+fn outdated_matchers(agent: &str) -> &'static [&'static str] {
+    match agent {
+        "claude-code" => &["^(Edit|Write)$"],
+        _ => &[],
+    }
+}
+
 /// Claude Code reports the end of a response through `Stop`. The extension
 /// asks the Codex app server instead, which needs no extra hook approval.
 pub(super) fn events(agent: &str) -> impl Iterator<Item = &'static str> {
@@ -59,6 +72,12 @@ pub(super) fn merge(
         .ok_or_else(|| invalid("hooks object"))?;
     let handler = hook_handler(agent)?;
     let legacy = format!("owlr hook --agent {agent} --editor");
+    let ours = |h: &Value| {
+        h["type"] == "command"
+            && (h["command"] == handler["command"]
+                || h["command"] == legacy
+                || installed.is_some_and(|exe| h["command"] == exe["command"]))
+    };
     let mut added = 0;
     for event in events(agent) {
         let matcher = (event == "PostToolUse").then_some(edit_matcher);
@@ -67,17 +86,27 @@ pub(super) fn merge(
             .or_insert_with(|| json!([]))
             .as_array_mut()
             .ok_or_else(|| invalid(event))?;
+        if let Some(matcher) = matcher
+            && let Some(group) = groups.iter_mut().find(|group| {
+                group
+                    .get("matcher")
+                    .and_then(Value::as_str)
+                    .is_some_and(|pattern| outdated_matchers(agent).contains(&pattern))
+                    && group["hooks"].as_array().is_some_and(|handlers| {
+                        !handlers.is_empty() && handlers.iter().all(ours)
+                    })
+            })
+        {
+            group["matcher"] = json!(matcher);
+            added += 1;
+            continue;
+        }
         if groups.iter().any(|group| {
             let pattern = group.get("matcher").and_then(Value::as_str);
             (pattern == matcher || matches!(pattern, None | Some("" | "*")))
-                && group["hooks"].as_array().is_some_and(|handlers| {
-                    handlers.iter().any(|h| {
-                        h["type"] == "command"
-                            && (h["command"] == handler["command"]
-                                || h["command"] == legacy
-                                || installed.is_some_and(|exe| h["command"] == exe["command"]))
-                    })
-                })
+                && group["hooks"]
+                    .as_array()
+                    .is_some_and(|handlers| handlers.iter().any(ours))
         }) {
             continue;
         }

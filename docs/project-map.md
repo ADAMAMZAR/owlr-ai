@@ -26,7 +26,8 @@ hints or old snapshots. The versioned `assisted` section of `.owlr/project.json`
 records completion, even if the agent abstains on every question. A shared
 configuration works for the whole team. Removing this section requires setup
 again. **Normal Scan**, Refresh and automatic snapshots run locally without
-an agent. **Scan…** offers another assisted run only on request.
+an agent. On the map, **Scan** runs a Normal Scan. Its arrow offers
+**AI-Assisted Scan of changes** and **Full AI-Assisted Scan** only on request.
 
 Choose scope, agent, model and reasoning effort inside the map. **Review
 input** shows the exact starting prompt and the evidence available for
@@ -357,7 +358,7 @@ their exact repository name. An AI-Assisted Scan can give a role to the others.
 
 ## Follow a task and review changes
 
-Select a repository and choose a tool in the map footer.
+Select a repository and choose a layer or a list in the map footer.
 
 While the map is on screen, files that Owlr follows open in another editor
 group, to the right of the map if none is in use. The map stays visible.
@@ -365,7 +366,10 @@ group, to the right of the map if none is in use. The map stays visible.
 Git and Live Impact keep the touched cards bright and step back the rest of
 the map. Cards connected to a change stay between the two. Nothing is hidden,
 and pointing at a card still shows all its links. A count on the border says
-how many files were created (`+`), modified (`~`) and deleted (`−`).
+how many files were created (`+`), modified (`~`) and deleted (`−`). In Live
+Impact it also says how many files may depend on the change. The card of a
+single file counts the lines added (`+`) and removed (`−`) instead, when
+every change to it could be located.
 
 In Git, green means created, yellow modified and red deleted. A component
 with several kinds of change mixes their colours in proportion. In Live
@@ -375,22 +379,43 @@ changed Compose or Kubernetes file colours the containers it declares and
 leaves the code they run alone.
 
 While an agent works, the card of the file blinks for a few seconds: yellow
-where it changes files and blue where it reads them. With **Follow**, the map
-also moves to each new change.
+where it changes files and blue where it reads them. Turn on **Follow** next to
+the zoom controls and the map also moves to each new change. While Follow is
+on, a dot blinks in its icon.
 
-The button of a tool turns it on and shows its list. Hide the list from its
-title and the tool stays on: the map keeps its colours and keeps blinking.
-Select the button again to show the list, or turn the tool off with the close
-button. A list you hid stays hidden the next time.
+The left of the footer holds the layers. **Live Impact** colours the latest
+work of every agent on the map and keeps blinking, with no list open. The
+choice stays the next time you open the map. **Warnings** shows or hides the
+yellow badges. The right of the footer opens one list at a time: **Last AI
+Changes**, **Git** or **Cleanup**. Select its button again or press Escape to
+close it. While a list is open, the map shows what the list contains and Live
+Impact waits until it closes.
 
-The panel of each tool lists the files in sections that you can fold. Select a
+Each list shows its files in sections that you can fold. Placeholders stand in
+for the rows while they load, and more rows load as you scroll. Select a
 file to find it on the map, or use the button on its row to open it in the
 editor. A file that is not in the snapshot yet opens in the editor directly.
 
-- **Live Impact** starts with the latest observed task of each agent that
-  worked within twelve hours of the last event. Choose an agent to see its
-  work alone, or select a task to pin it. **Follow** in the panel's title
-  moves the camera on new events. Changes are listed before preparations,
+- **Last AI Changes** starts with the latest observed chat of each agent that
+  worked within twelve hours of the last event, so the files read before
+  the first change stay listed. Choose **Latest prompt** to see only the
+  prompt being answered, or select one prompt or **Entire chat** of another
+  conversation to pin it. Choose an agent to see its work alone. The choice
+  stays when you switch agent or folder. The chat counts each
+  file once per folder and compares its first known contents with the
+  latest observed version. A read without a known prompt stays in the chat
+  and leaves the latest prompt visible. Each agent's row says what that
+  agent did: **U** for a file it created, **M** modified, **D** deleted and
+  **R** for a file that may be affected. When one agent creates a file and
+  another changes it, the first lists it as **U** and the second as **M**.
+  Line counts show the net change for the prompt or chat. Restoring an
+  original line removes it from the counts. After a large rewrite or an
+  upgrade, Owlr omits totals it can no longer verify. An agent deletes files
+  with shell commands that no hook describes. A file that disappears while
+  exactly one session is at work, and that this session read or changed or
+  Git tracks, is listed as its deletion. Owlr uses the session and prompt
+  active when the file disappeared. With several sessions at work, or
+  after the session finished its answer, nobody is credited. Changes are listed before preparations,
   reads and files that may be affected. Reads and preparations do
   not count as changes. A file that a task created and deleted, or edited
   back to its earlier content, is not listed. Owlr keeps a short digest of
@@ -406,12 +431,14 @@ editor. A file that is not in the snapshot yet opens in the editor directly.
   records every agent while **Show live edits** is on. The editor's own
   Follow setting only chooses which files open, so work also appears with it
   off, while you type or when a file has unsaved changes. A new session is
-  listed before it touches a file if the agent reports when it starts. Shell
-  commands that read files are not reported, and neither is a later turn of
-  the same session until it touches one. Session-only activity can appear
-  separately. Owlr retains up
-  to 32 recent groups and 1,000 paths per group without saving source or
-  prompts in this history.
+  listed before it touches a file if the agent reports when it starts.
+  Later prompts appear when Owlr observes file activity. The workspace
+  retains up to 32 recent prompt or session groups and 32 separate chat
+  summaries. Each folder counts separately, with up to 1,000 paths per
+  entry. At that limit, Owlr keeps changed files ahead of reads.
+  Older prompts can drop out of the list while their changes remain
+  in the chat summary. On upgrade, Owlr can recover only the groups still
+  in local history. This history stores neither source text nor prompts.
   In **API**, Owlr compares up to 64 recorded line ranges per file with
   handler spans in the displayed snapshot. A file-level pulse alone says
   nothing about an individual endpoint. Dashed rows identify possible
@@ -731,8 +758,11 @@ files are unrelated.
 
 ## Explore and measure
 
-In **Architecture**, click a node or press Space for details. Click a link
-to inspect its endpoints. **Focus** shows a bounded set of direct neighbors.
+In **Architecture**, click a node or press Space for details. A yellow **!**
+marks a card with warnings. Review them under **Warnings** in the inspector.
+Select **Warnings** in the map footer to hide or show the yellow badges. The
+warnings remain available in the inspector.
+Click a link to inspect its endpoints. **Focus** shows a bounded set of direct neighbors.
 Incoming dependencies indicate potential direct impact. Use the inspector
 to page through all references, including those outside the visible level.
 Double-click, press Enter or use the arrow to descend. The breadcrumb and
@@ -789,3 +819,188 @@ in the demo window. Try the dashed HTTP link between Portal and Services,
 search for `lib/main.dart` and inspect the two matches. Closing the window
 removes the generated workspace and profile. Save work elsewhere if needed.
 Use `npm run test:host:map` in `vscode/` for the automated version.
+
+## Command line and scanners
+
+After setup, `owlr map` builds a local structural view of the modules
+and their dependencies, the database schema, the pages and the links between
+them, the HTTP routes and the client calls that reach them. Each snapshot is
+deterministic, so `owlr map diff` reports what a change did to the structure,
+for example a new table, a renamed column, a removed route or a page that now
+queries the database directly.
+
+```powershell
+owlr map --out before.json
+# … the agent works …
+owlr map --out after.json
+owlr map diff before.json after.json
+owlr map --format mermaid > MAP.md
+owlr map --format inventory
+```
+
+`--format inventory` lists the repository, directories and files as JSON.
+Each node has a repository-relative ID, such as `file:src/main.dart`, and
+each child names its parent. File sizes and language hints come from metadata
+and extensions. This command reads no source contents or external indexes.
+Use the default JSON snapshots for `owlr map diff`.
+
+Both scans skip dot-prefixed entries, symbolic links and common output or
+dependency directories (`node_modules`, `target`, `dist`, `build`, `out`,
+`coverage`, `vendor`, `__pycache__` and `venv`). Architecture groups files
+even in languages without a parser. A file's presence alone adds no dependency.
+Manifests, SQL and Prisma schemas, and common assets stay in the inventory
+without creating application modules.
+
+| Source | What it provides |
+| --- | --- |
+| CodeGraph, Graphify and codebase-memory-mcp | Lookups for the AI-Assisted Scan only. Scans never read them. |
+| JavaScript and TypeScript | Relative imports, database clients, TypeORM entities, Mongoose schemas, and Redis or Valkey key patterns. |
+| Dart and Flutter | Literal imports, exports and parts, local package names, selected declarations, routes and named navigation. |
+| Python and FastAPI | Local imports, class and function declarations, literal routes, database client constructors, Beanie, SQLAlchemy and cqlengine models, and Redis or Valkey key patterns. |
+| `schema.prisma` | Tables, columns, enums and relations. |
+| SQL migrations (`migrations/`, `schema.sql`) | The schema when no mapper declares it, and column renames as evidence for diffs. |
+| CQL (`*.cql`) | Cassandra tables, types and keys. |
+| Dependencies and Compose files | Which databases a package uses. |
+| Next.js `app/` and `pages/` | Pages, layouts and the links between them (`href`, `router.push`, `redirect`). |
+| NestJS controllers, Next.js route handlers | Routes, including multi-line decorators and prefixes from constants. |
+| Express, Koa, Hono, Fastify, Spring, Go (`net/http`, Gin, Echo, Chi), Axum and Actix Web | Routes, with Express, Koa, Hono and Fastify mounts followed across files, in directories where an AI-Assisted Scan confirmed the style. |
+| `fetch` calls | Client requests. Equally specific matches in different files stay unresolved. |
+
+Technologies come from every manifest (`package.json`, `Cargo.toml`,
+`pubspec.yaml`, `pyproject.toml`, `requirements.txt`, `go.mod`, `pom.xml`
+and Gradle build files), Python and Dart imports, Dockerfiles and Kubernetes
+manifests. After an AI-Assisted Scan, the map shows the agent's verdict.
+
+The closest `package.json`, `Cargo.toml`, `pubspec.yaml`, `pyproject.toml`,
+`go.mod` or `pom.xml` defines a package. Otherwise the repository root is
+used. A module groups files by the first directory below the package or
+its `src/` folder. Its ID keeps the relative path, so `api/src/cart` and
+`api/cart` stay distinct. Comparing older snapshots with new ones can show
+renamed modules as removals and additions.
+
+The findings so far are `layer-violation` (a package that
+serves pages imports a database client) and `orphan-page` (no link leads to
+the page).
+
+Use [Project Map configuration](#manual-settings) to name components,
+mark entry points, adjust file roles and choose which local indexes the
+AI-Assisted Scan may consult.
+Keep the generated `assisted` section when editing `.owlr/project.json`.
+Validate the file with `owlr map --check-config`. Normal scans need no
+installed agent and leave external indexes unchanged.
+
+## Editor reference
+
+In VS Code, the **Owlr AI** Activity Bar view lists repositories, components,
+modules, languages and supporting files. In a multi-root workspace the canvas
+opens on **Workspace**. Dashed links there are possible HTTP matches. Search
+across folders or choose a repository for its map and change comparisons.
+In **Architecture**, enter a component to see how its pages, clients,
+handlers, business logic and storage fit together. Open **Supporting files**
+for tests, platform code and configuration. Hover or focus to reveal extra
+links. **Structure** browses the actual folders and files in the same snapshot.
+Click an architecture node or press Space to inspect it. Select a connection
+to see its evidence. Double-click, press Enter or use the arrow to explore.
+Configured components are arranged by role. Technology icons come from
+local evidence. Duplicate names include enough of the parent path to tell
+them apart. A dotted amber connection marks a possible HTTP match.
+**Focus** shows direct dependencies. The bottom strip links to files outside
+the current view. Use **Owlr AI: Reveal File in Project Map** from the code editor
+to go in the opposite direction.
+Use **Open file…** to search the current branch of the tree.
+The breadcrumb jumps to an ancestor. **Back** (Alt+Left) returns to the
+previous level with its zoom and position. Use the page arrows for wide
+directories. The footer distinguishes visible connections from the total
+module connections in the snapshot. Containment alone adds no dependency.
+
+Click a card with a yellow **!** in **Architecture** to see its warnings.
+Select **Warnings** in the map footer to hide or show the badges.
+
+The left of the footer holds the map layers. **Live Impact** colours what the
+agents read and change without opening a list. **Warnings** shows or hides the
+yellow badges. The right of the footer opens a list: **Last AI Changes**, **Git**
+or **Cleanup**. Select the button again or press Escape to close it. While a
+list is open, the map shows what the list contains and Live Impact waits.
+Lists show placeholders while they load and add rows as you scroll.
+
+**Last AI Changes** groups observed reads, previews and confirmed changes by prompt and by chat,
+with a color for each agent. It starts with the latest chat, so the files an
+agent read before its first change stay listed. Choose **Latest prompt**, one
+prompt or **Entire chat** of another conversation instead. Choose one agent
+or see them together. Each agent's row says what that agent did to the file:
+**U** it created the file, **M** modified it, **D** deleted it, and **R** marks
+a file that may be affected. File cards count the lines added and removed.
+Turn on **Follow** next to the zoom controls to move the map as events
+arrive. While it is on, a dot blinks in its icon. The history includes every agent,
+also when the editor follows another one or none. Followed files open beside
+the map and leave it on screen. Map Follow can move between workspace folders.
+
+With VS Code watch on and a trusted Owlr hook, the extension uses the local
+Codex app server to observe completed Desktop reads, including common
+PowerShell commands, `cat` and file matches from `rg -n`. It only previews
+files in the trusted workspace. Directory listings, dynamically computed paths
+and tools that return no file evidence can be invisible. Use `owlr read` for
+exact line ranges, even from a directory outside the project.
+
+Git mixes green, yellow and red
+on components with created, modified and deleted files. Both dim what was not
+touched. Git compares the working tree,
+stage or last commit independently of the selected task. Cleanup lists
+potentially unused files and explains gaps in coverage. None of these
+controls sends project data to an agent.
+
+Each change group in **Last AI Changes** gets a **Structure** node with
+what its prompt did to the project, for example `+1 page, new layer-violation`.
+A group with a new high-severity finding shows a warning icon. For initialized
+folders the extension takes a snapshot on open and another once an agent's edits have
+been quiet for two seconds, then compares the group's first and last
+snapshots. `owlr map` runs in the editor, never in the agent: the hook prints
+nothing and no snapshot enters the agent's context, so it costs no tokens.
+When two agents edit at the same time their changes cannot be told apart, and
+the node says so. A file saved by the user moves the baseline, so the next
+group is not blamed for it. Snapshots live in the extension's workspace
+storage, one file per distinct structure, and are deleted with their groups.
+During automatic snapshots a short-lived local CLI process can reuse unchanged
+source text in memory. Additions, deletions, unknown inputs and **Refresh map**
+trigger fresh discovery. Older CLIs use the regular snapshot command.
+Turn it off with `owlr.structureSnapshots`. An `owlr` build without `map`
+disables it with a note in the Owlr AI output channel.
+With automatic snapshots off, the panel scans each displayed folder once.
+Use **Refresh map** to pick up changes without enabling background scans.
+
+**Owlr AI: Show Project Map** (the hierarchy icon in the **Last AI Changes** view) opens
+the map in a panel. **Architecture** groups components and responsibilities.
+**Structure** shows folders and files. Tabs appear when the selected repository
+has content for them. A CLI with detected commands and no other catalogs
+shows **Architecture**, **Structure** and **Commands**. In a comparison,
+tabs also include content from the earlier snapshot so you can inspect removals.
+Inspect a service and choose **Open API** to browse its routers and endpoints.
+On mixed boards, **All protocols** filters the map and search results by
+protocol, including HTTP, FastAPI WebSockets and supported NestJS gRPC methods.
+On large boards, select an area to explore related routers. Zoom into a
+URL prefix to see color-coded methods, paths and handlers. Select
+a route to inspect callers, source files and data references. **API info**
+shows local configuration evidence, including HTTP versions and compression
+when detected. Expand **Analysis coverage** to review unresolved mounts
+and access checks. Setup suggestions stay separate from declarations.
+**Pages** separates declared routes, candidates and unclassified files.
+Pick a prompt in
+the selector to see what it changed: added in green, changed in yellow,
+removed in red and dashed, kept in place so the layout does not shift. While
+an agent edits a file, the module, page, routes or table that contain it
+pulse in the agent's color. Hover over a node or focus it with Tab to trace
+its connections. Enter opens a file from a file-backed node.
+**Find in map** searches names, file paths and rows in the current view.
+Press Enter or Shift+Enter to cycle through matches and Escape to clear.
+Its results also cover the whole snapshot of the selected workspace folder
+and comparison, grouped by kind: components, modules, services and
+resources, databases, tables and fields, endpoints, screens, commands and
+files, including files inside closed folders. The groups of the current tab
+come first, and more results load as you scroll. Type a name, filename,
+path fragment or extension such as `.dart`. Select a result with
+the pointer or use the arrow keys and Enter to reveal it on its tab. A file
+opens in **Architecture**, or in **Structure** when browsing folders.
+Press Enter again on the focused file to open it beside the map.
+Drag to pan, scroll to zoom, or use the zoom controls to return to 100%
+or fit the map to the window. The extension computes the layout from the
+snapshot and available space. The webview draws only the current scene.

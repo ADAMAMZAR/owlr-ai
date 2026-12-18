@@ -13,6 +13,18 @@ async function readGit(root: string, ...args: string[]) {
     return stdout;
 }
 
+/** Files that the index tracks under `paths`, also after they were deleted from disk. */
+export async function trackedFiles(root: string, paths: string[], read: typeof readGit = readGit) {
+    if (!paths.length) return [];
+    const files: string[] = [];
+    // Keep each command line short on Windows.
+    for (let i = 0; i < paths.length; i += 200) {
+        const out = await read(root, "ls-files", "-z", "--", ...paths.slice(i, i + 200));
+        files.push(...out.split("\0").filter(Boolean));
+    }
+    return files;
+}
+
 type State = "added" | "edited" | "removed" | "renamed" | "untracked" | "conflict";
 type Change = { file: string; kind: State; from?: string; plus: number; minus: number; binary?: boolean };
 type Read = typeof readGit;
@@ -54,9 +66,11 @@ function paths(names: string, numstat: string) {
 
 const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export async function readChanges(root: string, mode: string, run: Read = readGit) {
-    const prefix = (await run(root, "rev-parse", "--show-prefix")).replace(/\r?\n$/, "");
-    const status = (await run(root, "status", "--porcelain=v2", "--branch", "-z", "--no-ahead-behind",
-        mode === "local" ? "--untracked-files=all" : "--untracked-files=no", "--", ".")).split("\0");
+    // Independent reads run together: the list opens after the slowest one, not after all of them.
+    const [where, state] = await Promise.all([run(root, "rev-parse", "--show-prefix"), run(root, "status", "--porcelain=v2", "--branch", "-z",
+        "--no-ahead-behind", mode === "local" ? "--untracked-files=all" : "--untracked-files=no", "--", ".")]);
+    const prefix = where.replace(/\r?\n$/, "");
+    const status = state.split("\0");
     const header = (name: string) => status.find(s => s.startsWith("# branch." + name + " "))?.slice(10 + name.length) ?? "";
     const head = header("oid");
     const branch = header("head") === "(detached)" ? "Detached " + head.slice(0, 8) : header("head");
@@ -75,7 +89,7 @@ export async function readChanges(root: string, mode: string, run: Read = readGi
     // A single comparison against the same base accounts for both index and worktree changes.
     const diff = (style: string) => run(root, "diff", "--no-ext-diff", "--no-textconv", "--relative", "--find-renames",
         style, "-z", ...(mode === "staged" ? ["--cached"] : []), base, ...(mode === "commit" ? [head] : []), "--", ".");
-    const files = paths(await diff("--name-status"), await diff("--numstat"));
+    const files = paths(...await Promise.all([diff("--name-status"), diff("--numstat")]));
     if (mode !== "commit") for (let i = 0; i < status.length; i++) {
         const record = status[i];
         if (record.startsWith("2 ")) { i++; continue; }
@@ -96,7 +110,7 @@ export async function deletedSource(root: string, report: Changes, file: string,
     if (!text.includes("\0")) return text;
 }
 
-export function gitReport(report: Changes | undefined, mode: string, explorer: MapExplorer, scene: Scene, offset: number) {
+export function gitReport(report: Changes | undefined, mode: string, explorer: MapExplorer, scene: Scene, offset: number, limit = 40) {
     const marks = new Marks(explorer, scene), events = new Map<string, { op: string }>();
     const totals = new Map<string, { plus: number; minus: number; count: number }>();
     const files = report?.changes ?? [];
@@ -124,12 +138,14 @@ export function gitReport(report: Changes | undefined, mode: string, explorer: M
         counts.set(kind, (counts.get(kind) ?? 0) + 1);
         const op = kind === "renamed" ? "edited" : kind === "untracked" ? "added" : kind;
         if (scene.api) events.set(file, { op });
-        else marks.file(file, op, undefined, pkg);
+        // Git does not count the lines of untracked or binary files.
+        else marks.file(file, op, undefined, pkg, change.binary || kind === "untracked" || kind === "conflict"
+            ? undefined : [change.plus, change.minus]);
     }
     if (events.size) marks.endpoints(events);
     // What needs attention first, then Git's own order by path.
     const rank = (c: Change) => c.kind === "conflict" ? 0 : c.kind === "untracked" ? 2 : 1;
-    const rows = [...files].sort((a, b) => rank(a) - rank(b)).slice(offset, offset + 40).map(c => ({
+    const rows = [...files].sort((a, b) => rank(a) - rank(b)).slice(offset, offset + limit).map(c => ({
         file: c.file, kind: c.kind, tree: true, base: c.kind === "removed" && !c.binary,
         unavailable: c.kind === "removed" && !!c.binary, offMap: c.kind !== "removed" && !explorer.tree.has(c.file),
         ...(c.binary || rank(c) !== 1 ? {} : { plus: c.plus, minus: c.minus }),
@@ -138,7 +154,7 @@ export function gitReport(report: Changes | undefined, mode: string, explorer: M
     const summary = report ? report.branch + " · " + (report.head === "(initial)" ? "No commits yet" : report.head.slice(0, 8)) +
         " · " + delta(plus, minus) + " · " + files.length + " files" + (binaries ? " · " + binaries + " binary" : "") :
         "Git data unavailable. Check this folder, local history and Git access.";
-    return { summary, options: modes, selected: mode, marks: marks.list(), total: files.length, rows,
+    return { summary, options: modes, selected: mode, marks: marks.list(), total: files.length, rows, offset,
         counts: [...counts], outside: marks.outside, totals: [...totals].map(([name, v]) => ({ name, ...v })),
         git: report && { branch: report.branch, commit: report.head === "(initial)" ? "No commits yet" : report.head.slice(0, 8), plus, minus, binaries } };
 }

@@ -14,6 +14,9 @@ struct Preview<'a> {
     session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     thread_id: Option<String>,
+    /// The Claude Code prompt being answered, so the read joins that prompt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn_id: Option<String>,
     kind: &'static str,
     reason: &'static str,
     path: &'a Path,
@@ -92,12 +95,13 @@ pub fn run(read: bool, argument: &str, args: &[&str]) -> io::Result<()> {
         let (session_id, thread_id) = agent.session_ids();
         // A Claude Code subagent runs with its parent's session id.
         let verb = if read { "read" } else { "preview" };
-        let subagent = match (agent, &session_id) {
-            (Agent::ClaudeCode, Some(session)) => {
+        let (subagent, turn_id) = match (agent, &session_id) {
+            (Agent::ClaudeCode, Some(session)) => (
                 crate::claude::running_subagent(&cwd, session, &[verb, argument])
                     .map(Into::into)
-                    .unwrap_or_default()
-            }
+                    .unwrap_or_default(),
+                crate::claude::current_prompt(&cwd, session),
+            ),
             _ => Default::default(),
         };
         listener::send_frame(
@@ -111,6 +115,7 @@ pub fn run(read: bool, argument: &str, args: &[&str]) -> io::Result<()> {
                 },
                 session_id,
                 thread_id,
+                turn_id,
                 kind: "preview",
                 reason: if read { "read" } else { "beforeEdit" },
                 path: &file,

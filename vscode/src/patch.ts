@@ -107,6 +107,63 @@ export function parsePatch(patch: string): FileChange[] {
 
 export interface LineEdit { start: number; removed: string[]; inserted: string[] }
 
+/** The lines of a text, without the empty one after a final newline. */
+export function textLines(text: string) {
+    const lines = text.replace(/^﻿/, "").replace(/\r\n/g, "\n").split("\n");
+    if (lines.at(-1) === "") lines.pop();
+    return lines;
+}
+
+/** Myers rounds that a comparison may take. Beyond, the changed middle is one edit. */
+export const maxDiffRounds = 1500;
+
+/** The shortest line edits from `before` to `after`, with post-edit offsets, for a
+ * change reported as two full texts. Files that differ almost everywhere become a
+ * single replacement of their changed middle. */
+export function diffLines(before: string[], after: string[], equal = (a: string, b: string) => a === b): LineEdit[] {
+    let start = 0, endA = before.length, endB = after.length;
+    while (start < endA && start < endB && equal(before[start], after[start])) start++;
+    while (endA > start && endB > start && equal(before[endA - 1], after[endB - 1])) { endA--; endB--; }
+    const a = before.slice(start, endA), b = after.slice(start, endB), n = a.length, m = b.length, max = n + m;
+    if (!max) return [];
+    if (!n || !m) return [{ start, removed: a, inserted: b }];
+    const v = new Int32Array(2 * max + 2);
+    const trace: Int32Array[] = [];
+    let rounds = -1;
+    for (let d = 0; d <= max && rounds < 0; d++) {
+        if (d > maxDiffRounds) return [{ start, removed: a, inserted: b }];
+        trace.push(v.slice(max - d, max + d + 1));
+        for (let k = -d; k <= d; k += 2) {
+            let x = k === -d || (k !== d && v[max + k - 1] < v[max + k + 1]) ? v[max + k + 1] : v[max + k - 1] + 1;
+            let y = x - k;
+            while (x < n && y < m && equal(a[x], b[y])) { x++; y++; }
+            v[max + k] = x;
+            if (x >= n && y >= m) { rounds = d; break; }
+        }
+    }
+    // Walk back through the rounds: each one removed or inserted a single line.
+    const steps: ("=" | "-" | "+")[] = [];
+    let x = n, y = m;
+    for (let d = rounds; d > 0; d--) {
+        const row = trace[d], at = (k: number) => row[k + d];
+        const k = x - y;
+        const back = k === -d || (k !== d && at(k - 1) < at(k + 1)) ? k + 1 : k - 1;
+        const px = at(back), py = px - back;
+        while (x > px && y > py) { steps.push("="); x--; y--; }
+        if (x === px) { steps.push("+"); y--; } else { steps.push("-"); x--; }
+    }
+    while (x > 0 && y > 0) { steps.push("="); x--; y--; }
+    const edits: LineEdit[] = [];
+    let i = 0, j = 0, run: LineEdit | undefined;
+    for (const step of steps.reverse()) {
+        if (step === "=") { run = undefined; i++; j++; continue; }
+        if (!run) edits.push(run = { start: start + j, removed: [], inserted: [] });
+        if (step === "-") run.removed.push(a[i++]);
+        else run.inserted.push(b[j++]);
+    }
+    return edits;
+}
+
 export function resolveEdits(file: FileChange, text: string) {
     const lines = text.replace(/\r\n/g, "\n").split("\n");
     if (lines.at(-1) === "") lines.pop();

@@ -3,7 +3,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { layout, Location, MapModel, nodesForFile, Scene, View, VIEWS } from "./map-layout";
 import { defaultCanvas, MapExplorer } from "./map-explorer";
-import { dataScene, searchDocuments } from "./map-documents";
+import { dataScene } from "./map-documents";
 import { catalog } from "./map-catalog";
 import { apiMap } from "./map-api";
 import { availableViews, commandScene, projectDescription } from "./map-profiles";
@@ -15,6 +15,13 @@ import { ScanUI } from "./map-scan-ui";
 import type { ImpactLog } from "./map-impact";
 import { agentName } from "./map-marks";
 import { gitMode, gitReport, readChanges, deletedSource, Changes } from "./map-git";
+import { searchMap, searchPage } from "./map-search";
+
+/** Scan modes that the webview may ask for. Anything else opens the chooser. */
+export type ScanMode = "normal" | "changes" | "full";
+const scanModes: readonly ScanMode[] = ["normal", "changes", "full"];
+const bounded = (value: unknown, fallback: number, max: number) =>
+    typeof value === "number" && Number.isSafeInteger(value) ? Math.min(max, Math.max(0, value)) : fallback;
 
 const LABELS: Record<View, string> = { architecture: "Architecture", structure: "Structure", data: "Data", pages: "Pages", api: "API", commands: "Commands" };
 
@@ -32,8 +39,10 @@ export function openMapFile(uri: vscode.Uri, selection?: vscode.Range): Promise<
         const map = MapPanel.current?.column;
         const group = vscode.window.tabGroups?.all.find(group => group.viewColumn !== map && group.tabs.some(tab =>
             tab.input instanceof vscode.TabInputText && key(tab.input.uri) === id));
-        const column = group?.viewColumn ?? vscode.window.visibleTextEditors?.find(editor =>
+        const existing = group?.viewColumn ?? vscode.window.visibleTextEditors?.find(editor =>
             key(editor.document.uri) === id)?.viewColumn;
+        // After the first source jump, Beside would split the source group again.
+        const column = existing ?? (selection ? MapPanel.current?.fileColumn() : undefined);
         await vscode.window.showTextDocument(uri, {
             preview: true, viewColumn: column ?? vscode.ViewColumn.Beside, selection
         });
@@ -48,7 +57,7 @@ export interface MapSource {
     impacts?: ImpactLog;
     matchedCommit?(id: string): string | undefined;
     status?(root: string): Promise<ScanStatus>;
-    scan?(root?: string): Promise<void>;
+    scan?(root?: string, mode?: ScanMode): Promise<void>;
     workspace?(models: (MapModel | undefined)[]): Promise<CrossLink[]>;
     present?(root: string, model?: MapModel): void;
     roots(): { id: string; name: string }[];
@@ -304,7 +313,9 @@ export class MapPanel implements vscode.Disposable {
                 if (!this.scene || !(this.explorer || overview) || message.root !== this.root || message.group !== this.group ||
                     message.revision !== this.revision || !(overview || this.source.roots().some(r => r.id === this.root))) return;
                 const selected = typeof message.selected === "string" ? message.selected : "";
-                const offset = typeof message.offset === "number" && Number.isSafeInteger(message.offset) ? Math.max(0, message.offset) : 0;
+                const offset = bounded(message.offset, 0, Number.MAX_SAFE_INTEGER);
+                // A list that grew by scrolling reloads every row it shows.
+                const limit = bounded(message.limit, 40, 400);
                 let report;
                 if (message.lens === "git") {
                     const mode = gitMode(selected), root = this.root;
@@ -314,15 +325,24 @@ export class MapPanel implements vscode.Disposable {
                     const git = this.git, result = await git.pending;
                     if (git !== this.git || root !== this.root || message.revision !== this.revision ||
                         !this.source.roots().some(r => r.id === root)) return;
-                    report = gitReport(result, mode, this.explorer!, this.scene, offset);
+                    report = gitReport(result, mode, this.explorer!, this.scene, offset, limit);
                 } else if (message.lens === "cleanup") {
-                    report = cleanupReport(this.explorer!, this.scene, selected, offset);
+                    report = cleanupReport(this.explorer!, this.scene, selected, offset, limit);
                 } else if (message.lens === "impact") {
-                    const activity = this.source.impacts?.report(this.root, selected, this.explorer, this.scene, offset, this.source.roots());
+                    const activity = this.source.impacts?.report(this.root, selected, this.explorer, this.scene, offset, this.source.roots(), limit);
                     report = activity && { ...activity, commit: activity.selected && this.source.matchedCommit?.(activity.selected) };
                 } else return;
                 return this.panel.webview.postMessage({ type: "lens", lens: message.lens, report, revision: this.revision,
-                    request: message.request, root: this.root });
+                    request: message.request, root: this.root, offset, stream: message.stream === "live" ? "live" : undefined });
+            }
+            case "warm": {
+                // Pointing at Git starts reading the working tree before the click.
+                if (message.lens !== "git" || !this.explorer || message.root !== this.root || this.root === workspaceId ||
+                    !this.source.roots().some(r => r.id === this.root)) return;
+                const mode = gitMode(typeof message.selected === "string" ? message.selected : ""), root = this.root;
+                if (this.git?.root !== root || this.git.mode !== mode || Date.now() - this.git.time > 5000)
+                    this.git = { mode, root, time: Date.now(), pending: readChanges(root, mode).catch(() => undefined) };
+                return;
             }
             case "gitBase": {
                 const git = this.git, file = message.file;
@@ -395,16 +415,11 @@ export class MapPanel implements vscode.Disposable {
                     || message.revision !== this.revision || this.header?.group !== this.group || this.header.root !== this.root) return;
                 if (message.type === "search") {
                     if (typeof message.query !== "string" || !message.query.trim()) return;
-                    const offset = typeof message.offset === "number" && Number.isSafeInteger(message.offset)
-                        ? Math.max(0, message.offset) : 0;
-                    const docs = this.view === "data" && this.explorer
-                        ? searchDocuments(this.explorer.after, this.size, message.query, offset) : undefined;
-                    const hits = (this.view === "api" || this.view === "pages") && this.explorer
-                        ? catalog(this.explorer, this.view).search(message.query, offset, this.scene?.api?.protocol) : undefined;
-                    const infra = this.scene?.navigation?.at.infra;
-                    const resources = infra && this.explorer?.infrastructure.search(infra, message.query, offset);
-                    const results = hits ?? docs ?? resources ?? (this.view === "structure" && this.explorer
-                        ? this.explorer.search(message.query, offset, true) : index.search(message.query, offset));
+                    const offset = bounded(message.offset, 0, Number.MAX_SAFE_INTEGER);
+                    const limit = Math.max(1, bounded(message.limit, searchPage, 100));
+                    const results = this.explorer && this.root !== workspaceId ? searchMap(this.explorer, { query: message.query,
+                        view: this.view, size: this.size, protocol: this.scene?.api?.protocol, infra: this.scene?.navigation?.at.infra }, offset, limit)
+                        : this.overview!.find(message.query, offset, limit);
                     return this.panel.webview.postMessage({
                         type: "results", revision: this.revision, request: message.request, offset, ...results
                     });
@@ -430,16 +445,26 @@ export class MapPanel implements vscode.Disposable {
                 if (typeof message.file === "string") return this.visit(message.root, {}, message.file);
                 this.selectRoot(message.root);
                 return this.update();
-            case "scan":
+            case "scan": {
                 if (!this.root || message.root !== this.root || message.revision !== this.revision) return;
-                return this.source.scan?.(this.root === workspaceId ? undefined : this.root);
-            case "refresh":
+                const mode = scanModes.find(m => m === message.mode);
+                return this.source.scan?.(this.root === workspaceId ? undefined : this.root, mode);
+            }
+            case "refresh": {
                 if (message.root !== this.root || this.header?.setup) return;
+                const root = this.root;
                 this.refreshRequested = true;
-                if (this.root === workspaceId) {
-                    for (const root of this.source.roots()) await this.source.refresh(root.id);
-                } else if (this.root) await this.source.refresh(this.root);
-                return this.update();
+                try {
+                    if (root === workspaceId) {
+                        for (const r of this.source.roots()) await this.source.refresh(r.id);
+                    } else if (root) await this.source.refresh(root);
+                    await this.update();
+                } finally {
+                    // The scan button stops turning even when nothing changed on screen.
+                    void this.panel.webview.postMessage({ type: "refreshed", root });
+                }
+                return;
+            }
             case "open": {
                 const root = this.root;
                 // Live Impact lists files of the other folders too.
@@ -710,14 +735,17 @@ function html(webview: vscode.Webview, extension: vscode.Uri) {
   <nav id="tabs" aria-label="Views"></nav>
   <div class="tools">
     <div id="find">
-      <input type="search" id="search" aria-label="Find in map" placeholder="Find in map" aria-controls="file-results" autocomplete="off" title="Search the view and files in this folder. Enter cycles through nodes. Use arrow keys for files.">
+      <input type="search" id="search" aria-label="Find in map" placeholder="Find in map" aria-controls="file-results" autocomplete="off" title="Search components, modules, services, databases, tables, endpoints, screens and files. Enter cycles through cards in this view. Use arrow keys for the list.">
       <span id="matches" role="status"></span>
       <div id="file-results" hidden></div>
     </div>
     <select id="compare" aria-label="Compare changes" title="Show what a prompt changed"></select>
     <select id="root" aria-label="Workspace folder" title="Workspace folder" hidden></select>
-    <button id="scan" title="Choose Normal Scan or AI-Assisted Scan">Scan…</button>
-    <button class="action" id="refresh" title="Normal Scan · local only" aria-label="Refresh map"></button>
+    <div id="scan-group" class="scan-group" role="group" aria-label="Scan">
+      <button id="refresh" title="Normal Scan · local analysis, no AI">Scan</button>
+      <button id="scan" aria-haspopup="menu" aria-expanded="false" aria-controls="scan-menu" title="More scan options" aria-label="More scan options"></button>
+      <div id="scan-menu" role="menu" aria-label="Scan options" hidden></div>
+    </div>
   </div>
 </header>
 <nav id="navigation" aria-label="Map navigation" hidden>
@@ -756,7 +784,8 @@ function html(webview: vscode.Webview, extension: vscode.Uri) {
     <div class="ins-heading">Inspector<button class="action" id="dismiss" aria-label="Close inspector" title="Close (Escape)">×</button></div>
     <div id="inspector-body"></div>
   </aside>
-  <div id="zoom" role="group" aria-label="Map zoom" hidden>
+  <div id="zoom" role="group" aria-label="Map controls" hidden>
+    <button class="action" id="follow" aria-pressed="false" aria-label="Follow agents"></button>
     <button class="action" id="zoom-out" title="Zoom out" aria-label="Zoom out"></button>
     <button id="scale" title="Reset zoom to 100%" aria-label="Reset zoom to 100%"></button>
     <button class="action" id="zoom-in" title="Zoom in" aria-label="Zoom in"></button>

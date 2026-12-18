@@ -149,8 +149,12 @@ function loadMapWebview() {
         ["scan-dialog", new FakeElement("dialog", "scan-dialog")],
         ["scan-resume", new FakeElement("button", "scan-resume")],
         ["map-loading", new FakeElement("div", "map-loading")],
-        ["scan", new FakeElement("button", "scan")]
+        ["scan", new FakeElement("button", "scan")],
+        ["scan-group", new FakeElement("div", "scan-group")],
+        ["scan-menu", new FakeElement("div", "scan-menu")],
+        ["follow", new FakeElement("button", "follow")]
     ]);
+    elements.get("scan-menu").hidden = true;
     elements.get("canvas").appendChild(elements.get("viewport"));
     const dialog = elements.get("scan-dialog");
     dialog.showModal = () => { dialog.open = true; };
@@ -201,6 +205,13 @@ function loadMapWebview() {
     const script = readFileSync(path.resolve(__dirname, "../media/map.js"), "utf8");
     vm.runInContext(script, context, { filename: "map.js" });
     return { elements, posted, window };
+}
+
+/** The footer: map layers, then the lists that open in the sidebar. */
+function footer(elements) {
+    const [layers, , lists] = elements.get("map-actions").children;
+    const [live, warnings] = layers.children, [changes, git, cleanup] = lists.children;
+    return { live, warnings, changes, git, cleanup };
 }
 
 test("the scan dialog returns choice indices, renders inert previews and can minimize real progress", () => {
@@ -524,6 +535,13 @@ test("files never cover a map that is on screen", async t => {
     assert.equal(column(3, 2, 2), 3, "the right side comes first");
     assert.equal(column(3, 1, 2), 1, "the group in use is kept");
     assert.equal(column(9, 9, 9, 8), 7);
+    // A previous jump has left focus in the source group. Beside would now split it again.
+    const source = [];
+    vscode.window.showTextDocument = async (uri, opts) => { source.push([uri, opts.viewColumn, opts.selection]); };
+    column(2, 2, 1);
+    await openMapFile("api/auth.py", { line: 1 });
+    await openMapFile("api/routes/items.py", { line: 5 });
+    assert.deepEqual(source, [["api/auth.py", 2, { line: 1 }], ["api/routes/items.py", 2, { line: 5 }]]);
     const calls = [], copy = { viewColumn: 1, tabs: [{ input: new vscode.TabInputText("one.py") }] };
     vscode.window.showTextDocument = async (uri, opts) => { calls.push(opts.viewColumn); };
     vscode.window.tabGroups = { all: [copy], activeTabGroup: copy };
@@ -693,9 +711,11 @@ test("the workspace keeps duplicate paths distinct and stale selections cannot s
     await send({ ...scope, type: "inspect", id: "root:0", peer: "root:1" });
     assert.equal(messages.at(-1).data.references[0].toRoot, "b");
     await send({ ...scope, type: "search", query: "main.dart", request: 1 });
-    assert.deepEqual(messages.at(-1).fileRoots, ["a", "b"]);
+    assert.deepEqual(messages.at(-1).hits.map(h => [h.kind, h.root, h.file]), [["file", "a", file], ["file", "b", file]]);
     await send({ ...scope, type: "search", query: "Beta/lib", request: 2 });
-    assert.deepEqual(messages.at(-1).fileRoots, ["b"]);
+    assert.deepEqual(messages.at(-1).hits.map(h => h.root), ["b"]);
+    await send({ ...scope, type: "search", query: "alp", request: 3 });
+    assert.deepEqual(messages.at(-1).hits.map(h => [h.kind, h.root]), [["repository", "a"]]);
     await send({ type: "root", revision, root: "b", file });
     assert.equal(messages.at(-1).scene.navigation.reveal, "file:" + file);
     await send({ type: "root", revision, root: "a", file });
@@ -703,7 +723,7 @@ test("the workspace keeps duplicate paths distinct and stale selections cannot s
     assert.equal(messages.at(-1).root, "b");
 });
 
-test("the task drawer follows only on request, ignores stale replies and clears cleanup masks on close", async () => {
+test("Last AI Changes ignores stale replies, Follow moves only on request and Cleanup clears its masks on close", async () => {
     const { elements, posted, window } = loadMapWebview();
     const nodes = ["file:src/main.rs", "file:src/other.rs"].map((id, i) => ({ id, kind: "file", file: id.slice(5),
         status: "same", label: id.slice(9), x: i * 260, y: 0, w: 240, h: 66 }));
@@ -711,7 +731,8 @@ test("the task drawer follows only on request, ignores stale replies and clears 
         views: [], groups: [], searchable: true, scene: { width: 540, height: 120, groups: [], nodes,
             edges: [{ from: nodes[0].id, to: nodes[1].id, style: "dep", status: "same" }] } };
     window.emitMessage(state);
-    const [impact, , cleanup] = elements.get("map-actions").children;
+    const { changes: impact, cleanup } = footer(elements);
+    const lens = name => posted.filter(m => m.type === "lens" && m.lens === name && !m.stream).at(-1);
     const card = elements.get("viewport").querySelector('[data-id="file:src/main.rs"]');
     assert.ok(card.getAttribute("aria-label").includes("Rust"));
     assert.ok(card.findAll(n => n.getAttribute("data-tech") === "Rust" && n.tagName === "svg").length);
@@ -729,14 +750,17 @@ test("the task drawer follows only on request, ignores stale replies and clears 
     };
     await update(2);
     assert.equal(posted.filter(m => m.type === "navigate").length, 0);
-    elements.get("map-tools").findAll(n => n.textContent === "Follow")[0].click();
+    const follow = elements.get("follow");
+    assert.equal(follow.getAttribute("aria-pressed"), "false");
+    follow.click();
+    assert.equal(follow.getAttribute("aria-pressed"), "true");
     await update(3);
     assert.equal(posted.at(-1).file, "src/main.rs");
     assert.equal(posted.at(-1).type, "navigate");
     await update(3, "b");
     assert.deepEqual({ ...posted.at(-1) }, { type: "root", root: "b", file: "src/main.rs", revision: 3 });
     cleanup.click();
-    window.emitMessage({ ...posted.at(-1), report: { summary: "1 candidate", hidden: [nodes[0].id] } });
+    window.emitMessage({ ...lens("cleanup"), report: { summary: "1 candidate", hidden: [nodes[0].id] } });
     assert.equal(card.hasAttribute("data-impact"), false);
     assert.ok(elements.get("viewport").querySelectorAll("[data-masked]").length >= 2);
     cleanup.click();
@@ -767,6 +791,43 @@ test("a click or Space inspects, the arrow and Enter explore, stale inspector re
     assert.equal(posted.at(-1).type, "navigate");
     card.dispatch("keydown", { key: "Enter" });
     assert.deepEqual(posted.at(-1).at, node.target);
+});
+
+test("the footer hides warning badges, the inspector keeps listing warnings, also after a redraw", () => {
+    const { elements, posted, window } = loadMapWebview();
+    const node = { id: "pkg:web", label: "web", kind: "package", target: { pkg: "web" },
+        x: 0, y: 0, w: 200, h: 60, status: "same", findings: ["layer-violation: Direct access via Prisma",
+            ...Array.from({ length: 5 }, (_, i) => "orphan-page: No link to <page" + i + ">")] };
+    const state = { type: "state", revision: 3, inspectable: true, root: "a", roots: [], group: "", searchable: true,
+        view: "architecture", views: [], groups: [], scene: { width: 250, height: 100, groups: [], edges: [], nodes: [node] } };
+    const body = elements.get("inspector-body"), canvas = elements.get("canvas");
+    const byText = text => body.findAll(n => n.textContent === text)[0];
+    const inspect = () => {
+        elements.get("viewport").querySelector('[data-id="pkg:web"]').click();
+        window.emitMessage({ ...posted.at(-1), type: "details", data: require("../out/map-relations").details("web") });
+    };
+    window.emitMessage(state);
+    const { warnings } = footer(elements);
+    assert.deepEqual([warnings.hidden, warnings.getAttribute("aria-pressed"), warnings.children.at(-1).textContent], [false, "true", "1"]);
+    inspect();
+    assert.ok(byText("Warnings · 6") && byText("Direct database access"));
+    assert.equal(body.findAll(n => n.type === "checkbox").length, 0);
+    assert.ok(!byText("No link to <page4>"));
+    byText("Show more warnings").click();
+    assert.ok(byText("No link to <page4>"));
+    warnings.click();
+    assert.ok(canvas.classList.contains("hide-findings"));
+    assert.equal(warnings.getAttribute("aria-pressed"), "false");
+    window.emitMessage({ ...state, revision: 4 });
+    inspect();
+    assert.ok(canvas.classList.contains("hide-findings") && byText("Page without incoming links"));
+    window.emitMessage({ ...state, revision: 5, scene: { ...state.scene, nodes: [{ ...node, findings: [] }] } });
+    assert.equal(warnings.hidden, true);
+    inspect();
+    assert.ok(!byText("Warnings · 0"));
+    window.emitMessage({ ...state, revision: 6 });
+    warnings.click();
+    assert.ok(!canvas.classList.contains("hide-findings"));
 });
 
 test("selecting a card reveals secondary links and its static path opens the declared schema", () => {
@@ -821,7 +882,7 @@ test("Structure searches the captured inventory, keeps its own location and neve
     assert.equal(panel.scene.navigation.at.tree, "app");
     assert.deepEqual(panel.scene.nodes.map(n => n.label), ["docs", "lib", "pubspec.yaml"]);
     await send({ ...context(), type: "search", query: "guide", request: 5 });
-    assert.deepEqual(messages.at(-1).files, ["app/docs/guide.md"]);
+    assert.deepEqual(messages.at(-1).hits.map(h => h.file), ["app/docs/guide.md"]);
     await send({ ...context(), type: "navigate", file: "app/docs/guide.md" });
     const rev = panel.revision;
     await send({ ...context(), type: "navigate", file: "../elsewhere" });
@@ -867,8 +928,8 @@ test("drilling, global file search and navigation reuse the folder snapshot and 
     await send({ ...current, type: "navigate", file: "../elsewhere" });
     assert.equal(messages.length, count);
     await send({ ...current, type: "search", query: "Card", request: 2 });
-    assert.deepEqual(messages.at(-1).files, ["app/lib/widgets/card.dart"]);
-    await send({ ...current, type: "navigate", file: messages.at(-1).files[0] });
+    assert.deepEqual(messages.at(-1).hits.map(h => [h.kind, h.file]), [["file", "app/lib/widgets/card.dart"]]);
+    await send({ ...current, type: "navigate", file: messages.at(-1).hits[0].file });
     const nav = messages.at(-1).scene.navigation;
     assert.deepEqual(nav.trail.map(c => c.label), ["Alpha", "app", "lib", "widgets"]);
     assert.equal(nav.reveal, "file:app/lib/widgets/card.dart");
@@ -896,7 +957,9 @@ test("map panel HTML exposes the SVG as a group container instead of a single im
     assert.doesNotMatch(createdHtml, /<svg[^>]*id="canvas"[^>]*role="img"/);
     assert.match(createdHtml, /<nav id="tabs" aria-label="Views"><\/nav>/);
     assert.match(createdHtml, /<button class="action" id="fit"/);
-    assert.match(createdHtml, /<button class="action" id="refresh"/);
+    assert.match(createdHtml, /<button id="refresh"[^>]*>Scan<\/button>/);
+    assert.match(createdHtml, /<button id="scan" aria-haspopup="menu"/);
+    assert.match(createdHtml, /<div id="zoom"[^>]*>\s*<button class="action" id="follow" aria-pressed="false"/);
 });
 
 test("switching folders cannot open files, replay an old comparison or receive activity from another root", async t => {
@@ -1329,11 +1392,17 @@ test("the webview restores the viewport on Back and shows only current search re
     await new Promise(resolve => setTimeout(resolve, 125));
     const { request } = posted.at(-1);
     assert.equal(posted.at(-1).query, ".dart");
-    const result = { type: "results", request, revision: 3, total: 1, offset: 0, files: ["app/main.dart"] };
+    const hitsShown = () => elements.get("file-results").findAll(n => n.className === "file-hit");
+    // The list opens at once with placeholder rows.
+    assert.equal(elements.get("file-results").hidden, false);
+    assert.equal(elements.get("file-results").findAll(n => n.className.includes("tool-skeleton")).length, 1);
+    const result = { type: "results", request, revision: 3, total: 1, offset: 0, sections: [{ kind: "file", label: "Files", total: 1 }],
+        hits: [{ kind: "file", label: "main.dart", detail: "app", file: "app/main.dart" }] };
     window.emitMessage({ ...result, revision: 1 });
-    assert.equal(elements.get("file-results").hidden, true);
+    assert.equal(hitsShown().length, 0);
     window.emitMessage(result);
-    assert.equal(elements.get("matches").textContent, "1 file");
+    assert.equal(elements.get("matches").textContent, "1 result");
+    assert.equal(hitsShown().length, 1);
     search.dispatch("keydown", { key: "Enter" });
     assert.equal(posted.at(-1).file, "app/main.dart");
     assert.equal(posted.at(-1).type, "navigate");
@@ -1350,7 +1419,7 @@ test("the panels group files, say a shared reason once and open them from the ma
         searchable: true, scene: { width: 300, height: 120, nodes: [], groups: [], edges: [] } });
     const tools = elements.get("map-tools"), control = id => tools.findAll(n => n.dataset.control === id)[0];
     const words = (item, name) => item.findAll(n => n.classList.contains(name)).map(n => n.children.map(c => c.textContent).join(" ") || n.textContent);
-    const [impact, git] = elements.get("map-actions").children;
+    const { changes: impact, git, live } = footer(elements);
     git.click();
     const rows = [{ file: "src/app.ts", kind: "edited", tree: true, plus: 3, minus: 0 }, { file: "src/old.ts", kind: "removed", tree: true, base: true, plus: 0, minus: 9 },
         { file: "docs/new.md", kind: "untracked", tree: true, offMap: true }];
@@ -1394,29 +1463,67 @@ test("the panels group files, say a shared reason once and open them from the ma
     assert.deepEqual([posted.at(-1).type, posted.at(-1).root, posted.at(-1).fileRoot], ["open", "a", "b"]);
     assert.equal(control("file-src/gone.ts").disabled, true);
     assert.equal(tools.findAll(n => n.classList.contains("agent-dot")).length, 1);
-    // The workspace keeps Live Impact open and offers only it.
+    // The workspace keeps Last AI Changes open and offers only it.
     window.emitMessage({ type: "state", revision: 4, root: "owlr:workspace", workspace: true, roots: [], group: "", view: "architecture", views: [], groups: [],
         searchable: true, scene: { width: 300, height: 120, nodes: [], groups: [], edges: [] } });
     assert.deepEqual([impact.hidden, git.hidden, tools.hidden, posted.at(-1).type, posted.at(-1).root], [false, true, false, "lens", "owlr:workspace"]);
-    // Hiding the list keeps Live Impact on. Its button shows the list again.
-    control("hide").click();
-    assert.deepEqual([tools.hidden, impact.getAttribute("aria-pressed")], [true, "true"]);
+    // The list has no buttons of its own to hide or close it: its footer button and Escape do.
+    assert.equal(control("hide") ?? control("close"), undefined);
+    tools.dispatch("keydown", { key: "Escape" });
+    assert.deepEqual([tools.hidden, impact.getAttribute("aria-pressed")], [true, "false"]);
+    impact.click();
+    assert.deepEqual([tools.hidden, impact.getAttribute("aria-pressed"), impact.title], [false, "true", "Close Last AI Changes"]);
+    impact.click();
+    assert.deepEqual([tools.hidden, impact.getAttribute("aria-pressed")], [true, "false"]);
+    // Live Impact is a layer: it colours the map and never opens the sidebar.
+    live.click();
+    assert.deepEqual([tools.hidden, live.getAttribute("aria-pressed")], [true, "true"]);
+    assert.deepEqual([posted.at(-1).type, posted.at(-1).lens, posted.at(-1).stream, posted.at(-1).limit], ["lens", "impact", "live", 0]);
     window.emitMessage({ type: "impactChanged", root: "owlr:workspace" });
     await new Promise(resolve => setTimeout(resolve, 120));
-    assert.deepEqual([posted.at(-1).type, posted.at(-1).lens], ["lens", "impact"]);
-    impact.click();
-    assert.deepEqual([tools.hidden, impact.getAttribute("aria-pressed")], [false, "true"]);
-    control("close").click();
-    assert.deepEqual([tools.hidden, impact.getAttribute("aria-pressed")], [true, "false"]);
-    impact.click();
-    tools.findAll(n => n.dataset?.control === "hide")[0].click();
-    impact.click();
-    impact.click();
-    // A hidden list stays hidden when the tool is turned on again.
-    assert.deepEqual([tools.hidden, impact.getAttribute("aria-pressed")], [true, "false"]);
+    assert.deepEqual([posted.at(-1).lens, posted.at(-1).stream], ["impact", "live"]);
+    live.click();
+    assert.equal(live.getAttribute("aria-pressed"), "false");
 });
 
-test("Git and Live Impact mix colours, step back the rest and clean up after themselves", () => {
+test("Last AI Changes starts with the latest chat, offers the latest prompt and keeps the choice", () => {
+    const { elements, posted, window } = loadMapWebview();
+    const state = { type: "state", revision: 1, root: "a", roots: [], group: "", view: "architecture", views: [],
+        groups: [{ id: "t/2", title: "(last) VIA" }], searchable: true,
+        scene: { width: 300, height: 130, nodes: [], groups: [], edges: [] } };
+    window.emitMessage(state);
+    const tools = elements.get("map-tools");
+    footer(elements).changes.click();
+    assert.equal(posted.at(-1).selected, "");
+    const report = { agents: ["Codex"], chat: "chat:Codex/t", chats: [{ id: "chat:Codex/t", agent: "Codex", label: "Codex · t", name: "Notifications" }],
+        options: ["session:codex/t", "t/2", "t/1"].map(id => ({ id, agent: "Codex", label: id, chat: "chat:Codex/t" })),
+        summary: "1 changed", total: 1, rows: [], marks: [] };
+    // The latest chat keeps what the agent read before its first change.
+    window.emitMessage({ ...posted.at(-1), report });
+    const options = () => tools.findAll(n => n.tagName === "option").map(n => n.textContent);
+    assert.deepEqual(options(), ["Codex · Latest chat · Notifications", "Codex · Latest prompt", "Entire chat · Codex · t", "VIA · t/2", "t/1"]);
+    assert.ok(!tools.findAll(n => n.textContent === "Entire chat").length);
+    const list = () => tools.findAll(n => n.tagName === "select")[0];
+    list().value = "prompt:";
+    list().dispatch("change");
+    assert.equal(posted.at(-1).selected, "prompt:");
+    window.emitMessage({ ...posted.at(-1), report: { ...report, chat: undefined, selected: "t/2" } });
+    assert.deepEqual(options().slice(0, 2), ["Codex · Latest chat", "Codex · Latest prompt · VIA"]);
+    assert.ok(tools.findAll(n => n.tagName === "option" && n.value === "prompt:")[0].selected);
+    tools.findAll(n => n.textContent === "Entire chat")[0].click();
+    assert.equal(posted.at(-1).selected, "chat:Codex/t");
+    window.emitMessage({ ...posted.at(-1), report });
+    assert.ok(!tools.findAll(n => n.textContent === "Before / after").length);
+    assert.ok(tools.findAll(n => n.tagName === "option" && n.value === "chat:Codex/t")[0].selected);
+    // Another map keeps the choice.
+    window.emitMessage({ ...state, revision: 2, root: "b" });
+    assert.equal(posted.at(-1).selected, "chat:Codex/t");
+    list().value = "t/1";
+    list().dispatch("change");
+    assert.equal(posted.at(-1).selected, "t/1");
+});
+
+test("Git and Last AI Changes mix colours, step back the rest and clean up after themselves", () => {
     const { elements, posted, window } = loadMapWebview();
     const card = (id, x) => ({ id, kind: "package", status: "same", label: id, x, y: 0, w: 240, h: 66, target: { pkg: id } });
     const nodes = ["a", "b", "c", "d"].map((id, i) => card(id, i * 260));
@@ -1427,7 +1534,7 @@ test("Git and Live Impact mix colours, step back the rest and clean up after the
     const at = id => viewport.querySelector('[data-id="' + id + '"]'), lit = id => at(id).getAttribute("data-lit");
     const stops = id => canvas.findAll(n => n.tagName === "linearGradient" && "url(#" + n.getAttribute("id") + ")" === at(id).style["--paint"])[0]
         .children.map(s => s.style.stopColor);
-    const [impact, git] = elements.get("map-actions").children;
+    const { changes: impact, git } = footer(elements);
     git.click();
     window.emitMessage({ ...posted.at(-1), report: { summary: "4 files", total: 4, outside: 1, counts: [["added", 2], ["removed", 1]],
         marks: [["a", "removed", { parts: [["added", 2], ["edited", 1], ["removed", 1]], agents: [] }]] } });
@@ -1456,7 +1563,7 @@ test("Git and Live Impact mix colours, step back the rest and clean up after the
     tools.findAll(n => n.dataset.control === "agent-Codex")[0].click();
     assert.equal(posted.at(-1).selected, "agent:Codex");
     window.emitMessage({ ...posted.at(-1), report: { ...report, selected: "1", marks: [] } });
-    assert.deepEqual(tools.findAll(n => n.tagName === "option").map(n => [n.value, n.textContent]), [["agent:Codex", "Latest task"], ["1", "one"]]);
+    assert.deepEqual(tools.findAll(n => n.tagName === "option").map(n => [n.value, n.textContent]), [["agent:Codex", "Latest chat"], ["prompt:Codex", "Latest prompt"], ["1", "one"]]);
     assert.equal(viewport.classList.contains("lens"), false);
     assert.ok(tools.findAll(n => n.textContent === "Nothing in this view was touched.").length);
     // An agent that only explores shows up before its first file.
@@ -1464,4 +1571,174 @@ test("Git and Live Impact mix colours, step back the rest and clean up after the
         summary: "No files touched yet", waiting: [{ agent: "Codex", note: "Codex · Session open" }] } });
     assert.ok(tools.findAll(n => n.textContent.trim() === "Codex · Session open").length);
     assert.equal(tools.findAll(n => n.className === "agent-dot").at(-1).title, "Codex");
+});
+
+test("Last AI Changes counts the lines of a file, the dependents of a card and calls an agent's new file U", () => {
+    const { elements, posted, window } = loadMapWebview();
+    const node = (id, kind, x) => ({ id, kind, status: "same", label: id, x, y: 0, w: 240, h: 66, target: kind === "file" ? { file: id } : { pkg: id } });
+    window.emitMessage({ type: "state", revision: 1, root: "a", roots: [], group: "", view: "architecture", views: [], groups: [], searchable: true,
+        scene: { width: 800, height: 120, nodes: [node("api", "package", 0), node("api/new.sql", "file", 260), node("api/read.ts", "file", 520)], groups: [], edges: [] } });
+    const viewport = elements.get("viewport"), tools = elements.get("map-tools");
+    const at = id => viewport.querySelector('[data-id="' + id + '"]');
+    const badge = id => at(id).findAll(n => n.getAttribute("class") === "mark-badge")[0]?.findAll(n => n.tagName === "text").map(n => n.textContent);
+    footer(elements).changes.click();
+    window.emitMessage({ ...posted.at(-1), report: { agents: ["Codex"], options: [], summary: "1 changed", total: 1,
+        rows: [{ file: "api/new.sql", kind: "added", time: 5, agents: ["Codex"], lines: [12, 0] }, { file: "api/user.ts", kind: "potential", agents: ["Codex"] }],
+        marks: [["api", "added", { parts: [["added", 1], ["edited", 2], ["potential", 2]], agents: ["Codex"] }],
+            ["api/new.sql", "added", { parts: [["added", 1]], agents: ["Codex"], lines: [12, 0] }],
+            ["api/read.ts", "read", { parts: [["read", 1]], agents: ["Codex"] }]] } });
+    assert.deepEqual(badge("api"), ["+1", "~2", "2 may depend"]);
+    assert.deepEqual(badge("api/new.sql"), ["+12"]);
+    assert.equal(badge("api/read.ts"), undefined);
+    assert.match(at("api/new.sql").getAttribute("aria-description"), /12 lines added, 0 lines removed/);
+    const letters = tools.findAll(n => n.classList.contains("tool-letter")).map(n => n.textContent);
+    assert.deepEqual(letters, ["U", "R"]);
+    assert.match(tools.findAll(n => n.dataset.control === "file-api/new.sql")[0].title, /New file · .* · \+12 lines/);
+});
+
+test("Find in map groups results in sections and loads the next window at the end of the list", async () => {
+    const { elements, posted, window } = loadMapWebview();
+    window.emitMessage({ type: "state", revision: 2, root: "a", roots: [], group: "", view: "architecture", views: [], groups: [],
+        searchable: true, scene: { width: 300, height: 120, nodes: [], groups: [], edges: [] } });
+    const search = elements.get("search"), list = elements.get("file-results");
+    search.value = "billing";
+    search.dispatch("input");
+    await new Promise(resolve => setTimeout(resolve, 125));
+    const ask = posted.at(-1);
+    assert.deepEqual([ask.type, ask.offset, ask.limit], ["search", 0, 30]);
+    const files = Array.from({ length: 29 }, (_, i) => ({ kind: "file", label: "f" + i + ".ts", detail: "src", file: "src/f" + i + ".ts" }));
+    const sections = [{ kind: "component", label: "Components", total: 1 }, { kind: "file", label: "Files", total: 40 }];
+    window.emitMessage({ type: "results", revision: 2, request: ask.request, offset: 0, total: 41, sections,
+        hits: [{ kind: "component", label: "billing", detail: "2 modules", target: { pkg: "billing" } }, ...files] });
+    const heads = () => list.findAll(n => n.className === "results-head").map(h => h.children.slice(1).map(c => c.textContent).join(" "));
+    assert.deepEqual(heads(), ["Components 1", "Files 40"]);
+    assert.equal(elements.get("matches").textContent, "41 results");
+    const more = list.findAll(n => n.className === "results-more-button")[0];
+    assert.equal(more.textContent, "Show 11 more · 11 left");
+    more.click();
+    assert.deepEqual([posted.at(-1).offset, posted.at(-1).query, posted.at(-1).request], [30, "billing", ask.request]);
+    // A reply for another window is ignored, the right one continues the same section.
+    window.emitMessage({ type: "results", revision: 2, request: ask.request, offset: 12, total: 41, sections, hits: files.slice(0, 1) });
+    window.emitMessage({ type: "results", revision: 2, request: ask.request, offset: 30, total: 41, sections,
+        hits: Array.from({ length: 11 }, (_, i) => ({ kind: "file", label: "g" + i + ".ts", file: "lib/g" + i + ".ts" })) });
+    assert.deepEqual(heads(), ["Components 1", "Files 40"]);
+    assert.equal(list.findAll(n => n.className === "file-hit").length, 41);
+    assert.equal(list.findAll(n => n.className === "results-more-button").length, 0);
+    list.findAll(n => n.className === "file-hit")[0].click();
+    assert.deepEqual([posted.at(-1).type, posted.at(-1).at], ["navigate", { pkg: "billing" }]);
+});
+
+test("a list grows as it scrolls, keeps its sections and reloads every row it shows", () => {
+    const { elements, posted, window } = loadMapWebview();
+    window.emitMessage({ type: "state", revision: 3, root: "a", roots: [], group: "", view: "architecture", views: [], groups: [],
+        searchable: true, scene: { width: 300, height: 120, nodes: [], groups: [], edges: [] } });
+    const tools = elements.get("map-tools");
+    const { git } = footer(elements);
+    git.click();
+    // Placeholder rows stand in for the list while Git is read.
+    assert.ok(tools.findAll(n => n.className === "sk-row").length >= 8);
+    const ask = posted.at(-1);
+    assert.deepEqual([ask.lens, ask.offset, ask.limit], ["git", 0, 40]);
+    const rows = (from, n, kind = "edited") => Array.from({ length: n }, (_, i) => ({ file: "src/f" + (from + i) + ".ts", kind, tree: true, plus: 1, minus: 0 }));
+    const base = { selected: "local", summary: "main", total: 90, marks: [], counts: [["edited", 80], ["untracked", 10]], options: [] };
+    window.emitMessage({ ...ask, report: { ...base, rows: rows(0, 40) } });
+    assert.equal(tools.findAll(n => n.className === "sk-row").length, 0);
+    const more = () => tools.findAll(n => n.dataset.control === "more")[0];
+    assert.equal(more().textContent, "Show 40 more · 50 left");
+    more().click();
+    assert.equal(tools.findAll(n => n.className === "sk-row").length, 3);
+    const next = posted.at(-1);
+    assert.deepEqual([next.offset, next.limit], [40, 40]);
+    window.emitMessage({ ...next, report: { ...base, offset: 40, rows: rows(40, 40) } });
+    window.emitMessage({ ...next, report: { ...base, offset: 40, rows: rows(40, 40) } });
+    const folds = () => tools.findAll(n => n.classList.contains("tool-fold")).map(n => n.children.slice(1).map(c => c.textContent).join(" "));
+    assert.deepEqual(folds(), ["Changed 80"]);
+    assert.equal(tools.findAll(n => n.className === "tool-file").length, 80);
+    more().click();
+    window.emitMessage({ ...posted.at(-1), report: { ...base, offset: 80, rows: rows(80, 10, "untracked") } });
+    assert.deepEqual(folds(), ["Changed 80", "Untracked 10"]);
+    assert.equal(more(), undefined);
+    // A refresh keeps the rows that scrolling loaded.
+    window.emitMessage({ type: "impactChanged", root: "a" });
+    tools.findAll(n => n.dataset.control === "refresh")[0].click();
+    assert.deepEqual([posted.at(-1).offset, posted.at(-1).limit], [0, 90]);
+});
+
+test("Live Impact colours the map as a layer, waits while a list is open and Follow uses it with the list closed", async () => {
+    const { elements, posted, window } = loadMapWebview();
+    const nodes = ["a", "b"].map((id, i) => ({ id, kind: "package", status: "same", label: id, x: i * 260, y: 0, w: 240, h: 66, target: { pkg: id } }));
+    window.emitMessage({ type: "state", revision: 3, root: "r", roots: [], group: "", view: "architecture", views: [], groups: [],
+        searchable: true, scene: { width: 520, height: 120, nodes, groups: [], edges: [] } });
+    const { live, git } = footer(elements), tools = elements.get("map-tools");
+    const at = id => elements.get("viewport").querySelector('[data-id="' + id + '"]');
+    live.click();
+    assert.deepEqual(posted.slice(-2).map(m => m.type + (m.enabled === undefined ? "" : ":" + m.enabled)), ["impactMode:true", "lens"]);
+    const stream = posted.at(-1);
+    const report = file => ({ marks: [["a", "edited", { parts: [["edited", 1]], agents: ["Codex"] }]], rows: [], total: 1, latest: { file, time: Date.now() } });
+    window.emitMessage({ ...stream, report: report("a/x.ts") });
+    assert.equal(at("a").getAttribute("data-impact"), "edited");
+    assert.equal(tools.hidden, true);
+    // An open list paints its own report. Live Impact resumes when it closes.
+    git.click();
+    window.emitMessage({ ...posted.filter(m => m.lens === "git").at(-1), report: { selected: "local", summary: "", total: 1, rows: [], options: [],
+        marks: [["b", "added", { parts: [["added", 1]], agents: [] }]] } });
+    assert.deepEqual([at("a").getAttribute("data-impact"), at("b").getAttribute("data-impact")], [null, "added"]);
+    assert.equal(live.getAttribute("data-paused"), "true");
+    assert.match(live.title, /resumes when you close Git/);
+    git.click();
+    assert.deepEqual([at("a").getAttribute("data-impact"), live.getAttribute("data-paused")], ["edited", null]);
+    // Follow reads the same stream: the next change moves the map.
+    elements.get("follow").click();
+    window.emitMessage({ type: "impactChanged", root: "r" });
+    await new Promise(resolve => setTimeout(resolve, 120));
+    const update = posted.at(-1);
+    assert.deepEqual([update.stream, update.selected], ["live", ""]);
+    window.emitMessage({ ...update, report: report("b/y.ts") });
+    assert.deepEqual([posted.at(-1).type, posted.at(-1).file], ["navigate", "b/y.ts"]);
+    // Turning Live Impact off keeps Follow and clears the colours.
+    live.click();
+    assert.equal(at("a").getAttribute("data-impact"), null);
+    assert.equal(posted.filter(m => m.type === "impactMode").at(-1).enabled, true);
+    elements.get("follow").click();
+    assert.equal(posted.filter(m => m.type === "impactMode").at(-1).enabled, false);
+});
+
+test("one scan control runs a Normal Scan, offers the assisted scans in a menu and stops turning when done", async t => {
+    const { elements, posted, window } = loadMapWebview();
+    window.emitMessage({ type: "state", revision: 3, root: "a", roots: [], group: "", view: "architecture", views: [], groups: [],
+        searchable: true, scene: { width: 300, height: 120, nodes: [], groups: [], edges: [] } });
+    const refresh = elements.get("refresh"), more = elements.get("scan"), menu = elements.get("scan-menu");
+    refresh.click();
+    assert.deepEqual(posted.at(-1), { type: "refresh", root: "a" });
+    assert.equal(refresh.getAttribute("aria-busy"), "true");
+    window.emitMessage({ type: "refreshed", root: "a" });
+    assert.equal(refresh.getAttribute("aria-busy"), null);
+    more.click();
+    assert.deepEqual([menu.hidden, more.getAttribute("aria-expanded")], [false, "true"]);
+    const options = menu.children.map(o => o.children.at(-1).children[0].textContent);
+    assert.deepEqual(options, ["Normal Scan", "AI-Assisted Scan of changes…", "Full AI-Assisted Scan…"]);
+    menu.children[2].click();
+    assert.deepEqual(posted.at(-1), { type: "scan", root: "a", group: "", revision: 3, mode: "full" });
+    assert.equal(menu.hidden, true);
+    more.click();
+    menu.children[0].click();
+    assert.equal(posted.at(-1).type, "refresh");
+    more.dispatch("keydown", { key: "ArrowDown" });
+    assert.equal(menu.hidden, false);
+    menu.dispatch("keydown", { key: "Escape" });
+    assert.equal(menu.hidden, true);
+
+    const { MapPanel, messages, send } = loadPanel();
+    const calls = [];
+    const panel = MapPanel.show("ext", { roots: () => [{ id: "a", name: "A" }], status: async () => "ready",
+        current: async () => ({ modules: { app: [] }, files: { "app/a.ts": "app" }, findings: [], routes: [], pages: [] }),
+        groups: () => [], refresh: async () => calls.push("refresh"), scan: async (root, mode) => calls.push([root, mode]) });
+    t.after(() => panel.dispose());
+    await send({ type: "ready" });
+    const { revision } = messages.at(-1);
+    await send({ type: "scan", root: "a", revision, mode: "changes" });
+    await send({ type: "scan", root: "a", revision, mode: "--anything" });
+    await send({ type: "refresh", root: "a" });
+    assert.deepEqual(calls, [["a", "changes"], ["a", undefined], "refresh"]);
+    assert.equal(messages.at(-1).type, "refreshed");
 });

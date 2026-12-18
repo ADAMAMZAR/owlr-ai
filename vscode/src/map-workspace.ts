@@ -6,6 +6,7 @@ import { details, language } from "./map-relations";
 import { primaryTechnology } from "./map-topology";
 import { httpTarget } from "./map-api-protocol";
 import { identityLayers, projectDescription } from "./map-profiles";
+import { Hit, windowOf } from "./map-search";
 
 export const workspaceId = "owlr:workspace";
 export interface Root { id: string; name: string }
@@ -85,7 +86,28 @@ export class WorkspaceOverview {
         this.edges = [...edges.values()];
     }
 
-    search(query: string, offset = 0) {
+    /** Repositories, then their files, as sections of the search list. */
+    find(query: string, offset = 0, limit = 30) {
+        const term = query.trim().replaceAll("\\", "/").toLowerCase();
+        const repositories: Hit[] = term ? this.roots.flatMap((root, index) => root.name.toLowerCase().includes(term) ? [{
+            kind: "repository" as const, label: root.name, root: root.id,
+            detail: (this.paths[index]?.length ?? 0).toLocaleString("en-US") + " mapped files" }] : []) : [];
+        const files: Hit[] = [];
+        // "web/src" names a folder of one repository. A repository name alone does not list all of its files.
+        const prefixed = term.includes("/");
+        if (term) for (const [index, paths] of this.paths.entries()) {
+            const root = this.roots[index];
+            for (const file of paths) {
+                if (!(prefixed ? root.name + "/" + file : file).toLowerCase().includes(term)) continue;
+                const slash = file.lastIndexOf("/");
+                files.push({ kind: "file", label: file.slice(slash + 1), file, root: root.id,
+                    detail: root.name + (slash > 0 ? " / " + file.slice(0, slash) : "") });
+            }
+        }
+        return windowOf([{ kind: "repository", label: "Repositories", items: repositories }, { kind: "file", label: "Files", items: files }], offset, limit);
+    }
+
+    search(query: string, offset = 0, limit = 8) {
         const term = query.trim().replaceAll("\\", "/").toLowerCase();
         const files: string[] = [], fileRoots: string[] = [];
         let total = 0;
@@ -93,7 +115,7 @@ export class WorkspaceOverview {
             const root = this.roots[index];
             for (const file of paths) {
                 if (!(root.name + "/" + file).toLowerCase().includes(term)) continue;
-                if (total++ < offset || files.length === 8) continue;
+                if (total++ < offset || files.length >= limit) continue;
                 files.push(file);
                 fileRoots.push(root.id);
             }

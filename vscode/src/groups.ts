@@ -200,6 +200,9 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
                 summary: change.summary ?? "", before: change.before, after: change.after }];
         });
     }
+    promptTitle(id: string) {
+        return this.visible.find(g => g.id === id)?.title;
+    }
     matchedCommit(id: string) {
         return this.visible.find(g => g.id === id)?.commit;
     }

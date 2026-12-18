@@ -272,3 +272,25 @@ test("a failed agent never silently runs a normal scan or retries", async () => 
     assert.equal(s.commands.filter(c => c[1] === "--assist").length, 1);
     assert.deepEqual(s.done, []);
 });
+
+test("the map's scan menu skips the mode question, still asks for the scope and never skips a first assisted scan", async () => {
+    const local = scenario({ ready: true });
+    await local.scan.choose("project", "normal");
+    assert.deepEqual(local.done, [["project", false]]);
+    const changes = scenario({ ready: true, choices: ["Codex", "selected-model"], agents: ["codex"], models: [{ id: "selected-model" }], actions: [start] });
+    await changes.scan.choose("project", "changes");
+    assert.deepEqual(changes.errors, []);
+    assert.deepEqual(changes.commands[1], ["project", "--assist-plan", "--incremental"]);
+    const full = scenario({ ready: true, choices: ["Codex", "selected-model"], agents: ["codex"], models: [{ id: "selected-model" }], actions: [start] });
+    await full.scan.choose("project", "full");
+    assert.deepEqual(full.commands[1], ["project", "--assist-plan"]);
+    // A batch has no incremental scan: the dialog asks for the mode instead.
+    const both = scenario({ folders: ["a", "b"], ready: true, choices: ["All repositories", "Normal Scan"] });
+    await both.scan.choose("a", "changes");
+    assert.deepEqual(both.done.map(([root]) => root), ["a", "b"]);
+    // The first scan learns the conventions: a Normal Scan from the menu cannot skip it.
+    const first = scenario({ ready: false, choices: [] });
+    await first.scan.choose("project", "normal");
+    assert.deepEqual(first.done, []);
+    assert.deepEqual(first.commands.map(c => c[1]), ["--scan-status", "--assist-plan"]);
+});

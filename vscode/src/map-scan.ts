@@ -175,7 +175,8 @@ export class ProjectScan {
         return this.states.get(root) === pending ? state : this.status(root);
     }
 
-    async choose(id?: string) {
+    /** `mode` comes from the map's scan menu. Without it, or when it does not apply, the dialog asks. */
+    async choose(id?: string, mode?: "normal" | "changes" | "full") {
         if (!vscode.workspace.isTrusted || this.choosing) return;
         const ui = this.open();
         this.choosing = true;
@@ -221,16 +222,20 @@ export class ProjectScan {
                 ui.end("done", "Scan complete", title + " · " + (assisted ? "Hints updated. Future scans run locally." : "Local analysis only."));
             };
             let incremental = false;
-            if (!pending.length) {
-                const mode = await ui.pick([
+            // A first scan always needs the assisted setup. A batch has no incremental scan.
+            const preset = pending.length || (batch && mode === "changes") ? undefined : mode;
+            if (preset === "normal") return await finish(false);
+            if (preset) incremental = preset === "changes";
+            else if (!pending.length) {
+                const kind = await ui.pick([
                     { label: "Normal Scan", description: "Local analysis with saved decisions", ai: false, incremental: false },
                     ...(batch ? [] : [{ label: "AI-Assisted Scan of changes…",
                         description: "Review only what the saved decisions do not cover", ai: true, incremental: true }]),
                     { label: "Full AI-Assisted Scan…", description: "Review everything and replace assisted hints", ai: true, incremental: false }
                 ], { title: "Scan Project · " + title });
-                if (!mode || !valid()) return;
-                if (!mode.ai) return await finish(false);
-                incremental = mode.incremental;
+                if (!kind || !valid()) return;
+                if (!kind.ai) return await finish(false);
+                incremental = kind.incremental;
             }
             const scope = incremental ? ["--incremental"] : [];
             const peers = selected.slice(1).flatMap(r => ["--peer", r.id]);

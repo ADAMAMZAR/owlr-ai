@@ -21,7 +21,7 @@ function index(explorer: MapExplorer) {
     return mask;
 }
 
-export function cleanupReport(explorer: MapExplorer, scene: Scene, mode: string, offset: number) {
+export function cleanupReport(explorer: MapExplorer, scene: Scene, mode: string, offset: number, limit = 40) {
     const data = explorer.after.cleanup;
     if (!data) return { summary: "Coverage unavailable in this snapshot. Run a normal scan.", rows: [], total: 0 };
     const selected = options.some(o => o.id === mode) ? mode : "highlight";
@@ -40,10 +40,13 @@ export function cleanupReport(explorer: MapExplorer, scene: Scene, mode: string,
     }
     const summary = data.analyzed ? files.length + " candidates / " + data.analyzed + " analyzed files · " + data.roots +
         " entry points" : "Insufficient coverage to assess unused files.";
-    const rows = files.slice(offset, offset + 40).map(([file, kind]) => ({ file, kind, tree: true,
+    const rows = files.slice(offset, offset + limit).map(([file, kind]) => ({ file, kind, tree: true,
         note: kind === "unreferenced" ? "No verified incoming reference and no path from known entries." :
             "Has references but no verified path from known entries. May belong to an isolated cycle." }));
     const components = Object.entries(data.excluded).map(([reason, n]) => reason + " · " + n);
-    return { selected, summary, rows, hidden, total: files.length, marks, components, options: files.length ? options : [],
+    // Section sizes before every row is loaded.
+    const counts = new Map<string, number>();
+    for (const [, kind] of files) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    return { selected, summary, rows, offset, counts: [...counts], hidden, total: files.length, marks, components, options: files.length ? options : [],
         breakdown: "Static candidates only. Check external and dynamic uses before deleting anything." };
 }

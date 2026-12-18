@@ -2,13 +2,14 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import * as path from "node:path";
 import { RecentCache } from "./cache";
+import type { CodexTurns } from "./codex-turns";
 import { Origin, providerName } from "./follow";
 import { absent, deletedPaths, ImpactLog, Operation, Contents } from "./map-impact";
-import { FileChange, LineEdit, resolveEdits, toolChanges } from "./patch";
+import { diffLines, FileChange, LineEdit, resolveEdits, textLines, toolChanges } from "./patch";
 import { futureFile, workspaceFile } from "./workspace";
 
 type Event = ReturnType<typeof JSON.parse>;
-type Touch = (root: string, task: string, file: string, agent: string, operation: Operation, edits?: LineEdit[], contents?: Contents) => void;
+type Touch = (root: string, task: string, file: string, agent: string, operation: Operation, edits?: LineEdit[], contents?: Contents, session?: string) => void;
 /** Pieces of the same edit this close together are one preparation. */
 const sameIntentMs = 30_000;
 
@@ -64,19 +65,28 @@ export class ImpactRecorder {
     constructor(private readonly roots: () => Iterable<string>, private readonly impacts: ImpactLog, private readonly touch: Touch) {}
 
     /** `from` is the folder whose listener reported the event, `root` the one that owns the file. */
-    private record(from: string, root: string, origin: Origin, ...rest: Parameters<Touch> extends [string, ...infer R] ? R : never) {
+    private record(from: string, root: string, origin: Origin, task: string, file: string, agent: string, operation: Operation,
+        edits?: LineEdit[], contents?: Contents) {
         if (origin.session) for (const folder of new Set([from, root])) this.impacts.close(folder, origin.session);
-        this.touch(root, ...rest);
+        this.touch(root, task, file, agent, operation, edits, contents, origin.session);
     }
 
-    async event(root: string, event: Event, origin: Origin) {
+    async event(root: string, event: Event, origin: Origin, turns?: Pick<CodexTurns, "active">) {
         if (!origin.agent || !origin.session) return;
         const agent = providerName(origin.agent), task = taskId(event, origin);
         if (event.kind === "preview") {
             if (typeof event.path !== "string" || !path.isAbsolute(event.path) || (event.reason !== "read" && event.reason !== "beforeEdit")) return;
             // A session can work in every folder of the workspace, whichever reports it.
             const target = await futureFile(event.path, this.roots());
-            if (target) this.record(root, target.root, origin, task, target.file, agent, event.reason === "read" ? "read" : "intent");
+            if (!target) return;
+            let group = task;
+            if (turns && origin.agent === "codex" && !event.turn_id) {
+                const thread = origin.subagent || event.thread_id || origin.session;
+                // CLI previews only carry a thread. Do not stall playback if the local server is unavailable.
+                const turn = await Promise.race([turns.active(thread), new Promise<undefined>(resolve => setTimeout(resolve, 100))]);
+                if (turn) group = thread + "/" + turn;
+            }
+            this.record(root, target.root, origin, group, target.file, agent, event.reason === "read" ? "read" : "intent");
             return;
         }
         if (event.kind === "snapshotEdit") {
@@ -109,11 +119,14 @@ export class ImpactRecorder {
         const text = (value: string) => value.replace(/^﻿/, "").replace(/\r\n/g, "\n");
         const disk = await readFile(target.file, "utf8").then(text, () => undefined);
         if (disk === undefined || (change.before !== undefined && text(change.before) === disk)) return;
-        const { edits, complete } = resolveEdits(change, disk);
+        const current = textLines(disk);
+        // A change reported as two full texts has no hunks to place: compare the texts.
+        const { edits, complete } = change.before !== undefined && !change.hunks.length && !change.added
+            ? { edits: diffLines(textLines(change.before), current), complete: true } : resolveEdits(change, disk);
         const before = change.added ? absent : change.before !== undefined ? fingerprint(change.before)
             : complete ? fingerprint(previousText(disk, edits)) : undefined;
         this.record(root, target.root, origin, task, target.file, source, change.added ? "added" : "edited", complete ? edits : undefined,
-            { before, after: fingerprint(disk) });
+            { before, after: fingerprint(disk), lines: current.length, current });
     }
 
     /** An edit that an agent is still writing. Called for every piece of it. */

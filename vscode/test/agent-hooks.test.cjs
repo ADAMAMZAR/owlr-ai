@@ -4,6 +4,11 @@ const { inspectAgentHooks } = require("../out/agent-hooks");
 
 const report = { active: 1, total: 3, command: "example", revision: "a".repeat(64), action: "enable" };
 
+test("Claude Code setup lists every tool covered by its PostToolUse hook", async () => {
+    const status = await inspectAgentHooks("claude-code", async () => ({ ...report, total: 7, action: "setup" }));
+    assert.match(status.detail, /PostToolUse \(Edit, Write and Read\)/);
+});
+
 test("Gemini apps expose their own events, actions and counts", async () => {
     const cli = await inspectAgentHooks("gemini", async () => report);
     assert.equal(cli.label, "Disabled · 1/3");

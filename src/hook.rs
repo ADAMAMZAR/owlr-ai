@@ -176,9 +176,10 @@ impl ToolHook {
         };
         let subagent = self.subagent(agent);
         // Claude Code sends no turn id, so the editor would make one group per
-        // edit. The transcript ties every row of a turn to the prompt that began it.
+        // edit and could not tell which prompt a read belongs to. The transcript
+        // ties every row of a turn to the prompt that began it.
         let turn_id = self.turn_id.or_else(|| {
-            if action != "edit" {
+            if action != "edit" && action != "read" {
                 return None;
             }
             last_prompt_id(Path::new(self.transcript_path.as_deref()?))
@@ -216,7 +217,7 @@ impl ToolHook {
 /// The `promptId` of the last transcript row that has one, read backwards in
 /// blocks from the end of the file. Each block is followed by the start of the
 /// block after it, so that a key split between the two is still found.
-fn last_prompt_id(path: &Path) -> Option<String> {
+pub(crate) fn last_prompt_id(path: &Path) -> Option<String> {
     let mut file = File::open(path).ok()?;
     let mut end = file.metadata().ok()?.len();
     let floor = end.saturating_sub(TRANSCRIPT_TAIL_BYTES);

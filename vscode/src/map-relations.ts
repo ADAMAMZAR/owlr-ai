@@ -371,7 +371,6 @@ export class Relations {
                 result.symbolCount = symbols.length;
             }
         }
-        for (const warning of node.findings?.slice(0, 5) ?? []) result.notes.push(warning);
         if (peer) result.title = node.label + " → " + peer.label;
         if (!result.total && !filter && !result.files.length) result.notes.push(after.graphVersion
             ? "No file-level evidence for this selection." : "Legacy snapshot. Refresh for file-level evidence.");

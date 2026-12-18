@@ -102,9 +102,11 @@ open **Analysis coverage** for unresolved mounts and access checks.
 **Pages** distinguishes
 declared routes and candidate screens. Tabs follow the contents of the
 selected repository. For example, **Commands** appears when Owlr detects
-subcommands in either snapshot. In the footer, **Live Impact** follows observed
-agent activity, **Git** compares local files, staged changes or the last
-commit, and **Cleanup** highlights files worth reviewing for removal.
+subcommands in either snapshot. In the footer, the **Live Impact** layer colours
+observed agent activity on the map. **Last AI Changes** lists that activity,
+**Git** compares local files, staged changes or the last commit, and
+**Cleanup** highlights files worth reviewing for removal. **Find in map**
+searches components, services, databases, endpoints and files together.
 Filters and personal notes stay in VS Code.
 The [Project Map guide](https://github.com/JJordan0C/owlr-ai/blob/main/docs/project-map.md)
 explains setup, file roles and providers.

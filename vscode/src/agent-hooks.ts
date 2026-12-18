@@ -23,7 +23,7 @@ export const settingsFiles = [
 export const setupHooks = "Set up hooks";
 
 const events = {
-    "claude-code": "SessionStart, SessionEnd, SubagentStart, SubagentStop, Stop and PostToolUse (Edit and Write), and from a small Claude Code plugin that shows edits while they are written,",
+    "claude-code": "SessionStart, SessionEnd, SubagentStart, SubagentStop, Stop and PostToolUse (Edit, Write and Read)",
     gemini: "BeforeTool and AfterTool for file edits, AfterTool for reads and AfterAgent for the end of a response",
     antigravity: "PreToolUse and PostToolUse for file edits, PostToolUse for reads and Stop for the end of a response"
 };
@@ -63,7 +63,8 @@ export async function inspectAgentHooks(agent: Agent, read = request): Promise<H
         return {
             label: (action === "setup" ? "Not configured · " : "Disabled · ") + count,
             action: action === "setup" ? setupHooks : "Enable all",
-            detail: "Run this command for " + events[agent] + " across your projects.",
+            detail: "Run this command for " + events[agent] + " across your projects." +
+                (agent === "claude-code" ? " A Claude Code plugin also shows edits as they are written." : ""),
             revision, command
         };
     } catch (error) {

@@ -52,10 +52,6 @@
     const frames = [];
     const marks = window.createMapMarks?.({ svg, viewport, el, elements, groups: () => frames,
         frame: id => api?.frame(id) ?? dataMap?.frame(id), owner: id => scene?.stack ? stack.owner(id) : id });
-    const tools = window.createMapTools?.(m => vscode.postMessage(m), scope, elements, (file, tree, target) =>
-        target ? navigate(target) : navigate(tree ? { tree: "" } : {}, file),
-        id => vscode.postMessage({ type: "group", ...scope(), id }), marks && { ...marks, show: (entries, lens) => marks.show(entries, scene, lens) },
-        { icon: (parent, name) => icon(parent, name), fileIcon });
     const switchRoot = (root, file) => vscode.postMessage({ type: "root", root, file, revision });
     const inspector = window.createMapInspector?.(m => vscode.postMessage(m), scope,
         (file, root) => root ? switchRoot(root, file) : reveal(file),
@@ -105,7 +101,11 @@
         fit: "M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6",
         close: "M6 6l12 12M18 6L6 18",
         panel: "M3 4h18v16H3zM9 4v16M16 9l-3 3 3 3",
-        follow: "M5 12a7 7 0 1 0 14 0a7 7 0 1 0-14 0M12 2v5M12 17v5M2 12h5M17 12h5",
+        // The dot appears while Follow is on.
+        follow: ["M5 12a7 7 0 1 0 14 0a7 7 0 1 0-14 0M12 2v5M12 17v5M2 12h5M17 12h5", { d: "M10.6 12a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0-2.8 0", class: "follow-dot" }],
+        warning: "M12 3L2 20h20z M12 10v4.5 M12 17.2v.01",
+        down: "M6 9l6 6 6-6",
+        assist: "M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7z M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z",
         branch: "M3.5 5.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M3.5 18.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M6 8v8M15.5 7.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M18 10q0 4-5 4-5 0-7 2",
         open: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
         "zoom-in": "M5 12h14M12 5v14",
@@ -154,10 +154,16 @@
     }
     function icon(parent, name, x, y, size = 16) {
         const svg = el("svg", { class: "icon", "aria-hidden": "true", viewBox: "0 0 24 24", x, y, width: size, height: size }, parent);
-        el("path", { d: icons[name] }, svg);
+        for (const path of [].concat(icons[name])) el("path", typeof path === "string" ? { d: path } : path, svg);
         return svg;
     }
     for (const id of ["find", "refresh", "fit", "zoom-in", "zoom-out", "back", "previous", "next"]) icon(document.getElementById(id), id);
+    icon(document.getElementById("scan"), "down");
+    // The tools draw their footer and the Follow button at once, with these icons.
+    const tools = window.createMapTools?.(m => vscode.postMessage(m), scope, elements, (file, tree, target) =>
+        target ? navigate(target) : navigate(tree ? { tree: "" } : {}, file),
+        id => vscode.postMessage({ type: "group", ...scope(), id }), marks && { ...marks, show: (entries, lens) => marks.show(entries, scene, lens) },
+        { icon: (parent, name) => icon(parent, name), fileIcon });
 
     function el(name, attributes, parent) {
         const node = document.createElementNS(NS, name);
@@ -703,83 +709,159 @@
         }
     }
 
-    // Keep the large file list in the extension host. Reject delayed replies
-    // after edits, folder switches, paging or a newer keystroke.
+    // Keep the large indexes in the extension host. Reject delayed replies
+    // after edits, folder switches or a newer keystroke. Scrolling asks for the next window.
+    const searchPage = 30;
+    const hitIcons = { component: "package", module: "module", service: "infrastructure", database: "data", table: "table",
+        endpoint: "api", screen: "pages", command: "commands", repository: "folder" };
     let request = 0, searchTimer, pending = false, enterPending = false;
-    let hits = [];
+    let hits = [], found, resultsObserver;
+    function placeholder(parent, rows) {
+        const box = document.createElement("div");
+        box.className = "tool-skeleton results-skeleton";
+        box.setAttribute("aria-hidden", "true");
+        for (let i = 0; i < rows; i++) {
+            const row = document.createElement("div");
+            row.className = "sk-row";
+            for (const [cls, width] of [["sk-icon"], ["sk-line", [64, 82, 48, 71, 57][i % 5] + "%"]]) {
+                const part = document.createElement("span");
+                part.className = cls;
+                if (width) part.style.setProperty("--w", width);
+                row.appendChild(part);
+            }
+            box.appendChild(row);
+        }
+        parent.appendChild(box);
+        return box;
+    }
     function closeFiles() {
         clearTimeout(searchTimer);
         request++;
         pending = enterPending = false;
         hits = [];
+        found = undefined;
+        resultsObserver?.disconnect();
         fileResults.replaceChildren();
         fileResults.hidden = true;
     }
-    function lookup(offset = 0) {
+    function lookup() {
         closeFiles();
         const query = search.value.trim();
         if (!searchable || !query) return;
         pending = true;
         if (!results.length) matches.textContent = "…";
-        const message = { type: "search", ...scope(), request, query, offset };
-        searchTimer = setTimeout(() => vscode.postMessage(message), offset ? 0 : 100);
+        // The list opens at once, in the shape of the results that are on their way.
+        placeholder(fileResults, 4);
+        fileResults.hidden = false;
+        const message = { type: "search", ...scope(), request, query, offset: 0, limit: searchPage };
+        searchTimer = setTimeout(() => vscode.postMessage(message), 100);
+    }
+    function searchMore() {
+        if (pending || !found || found.loaded >= found.total) return;
+        pending = true;
+        found.end.replaceChildren();
+        placeholder(found.end, 3);
+        vscode.postMessage({ type: "search", ...scope(), request, query: found.query, offset: found.loaded, limit: searchPage });
     }
     function reveal(file) {
         navigate({}, file);
     }
-    function displayFiles(data) {
+    function go(hit) {
+        if (hit.target) navigate(hit.target);
+        else if (hit.root) switchRoot(hit.root, hit.file);
+        else reveal(hit.file);
+    }
+    function displayResults(data) {
         if (data.revision !== revision || data.request !== request || !pending) return;
+        // Only the window that continues the list.
+        if (data.offset && (!found || data.offset !== found.loaded)) return;
         pending = false;
-        const { total, files, offset } = data;
-        const noun = data.noun || (data.targets ? "model" : "file");
-        if (!results.length) matches.textContent = total ? total + " " + noun + (total === 1 ? "" : "s") : "No results";
-        if (!files.length) return;
-        const go = i => data.targets ? navigate(data.targets[i]) : data.fileRoots ? switchRoot(data.fileRoots[i], files[i]) : reveal(files[i]);
-        if (enterPending) { go(0); return; }
-        const bar = document.createElement("div");
-        bar.className = "results-bar";
-        const label = document.createElement("span");
-        label.textContent = noun[0].toUpperCase() + noun.slice(1) + "s · " + (offset + 1) + "–" + (offset + files.length) + " of " + total;
-        bar.appendChild(label);
-        for (const [name, to] of [["previous", offset - 8], ["next", offset + files.length]]) {
-            if (to < 0 || to >= total) continue;
-            const button = document.createElement("button");
-            button.className = "action";
-            button.setAttribute("aria-label", (name === "next" ? "More " : "Previous ") + noun + "s");
-            icon(button, name);
-            button.addEventListener("click", () => { search.focus(); lookup(to); });
-            bar.appendChild(button);
+        const { total, offset, sections = [] } = data;
+        const items = data.hits ?? [];
+        if (!offset) {
+            fileResults.replaceChildren();
+            if (!results.length) matches.textContent = total ? total + (total === 1 ? " result" : " results") : "No results";
+            if (!total) { fileResults.hidden = true; return; }
+            if (enterPending) { go(items[0]); return; }
+            found = { query: search.value.trim(), total, loaded: 0, groups: new Map(), sections: new Map(sections.map(s => [s.kind, s])) };
+            const bar = document.createElement("div");
+            bar.className = "results-bar";
+            bar.textContent = total.toLocaleString("en-US") + (total === 1 ? " result" : " results") + " · " +
+                sections.map(s => s.label + " " + s.total.toLocaleString("en-US")).join(" · ");
+            fileResults.appendChild(bar);
+            found.list = document.createElement("div");
+            fileResults.appendChild(found.list);
+            found.end = document.createElement("div");
+            found.end.className = "results-more";
+            fileResults.appendChild(found.end);
         }
-        fileResults.appendChild(bar);
-        for (const [i, file] of files.entries()) {
+        for (const item of items) {
+            let group = found.groups.get(item.kind);
+            if (!group) {
+                const info = found.sections.get(item.kind) ?? { label: item.kind, total: 0 };
+                group = document.createElement("div");
+                group.className = "results-section";
+                group.setAttribute("role", "group");
+                const head = document.createElement("div");
+                head.className = "results-head";
+                icon(head, hitIcons[item.kind] ?? "file");
+                const label = document.createElement("span");
+                label.textContent = info.label;
+                const count = document.createElement("span");
+                count.className = "tool-count";
+                count.textContent = info.total.toLocaleString("en-US");
+                head.appendChild(label);
+                head.appendChild(count);
+                group.setAttribute("aria-label", info.label + ", " + info.total + " results");
+                group.appendChild(head);
+                found.list.appendChild(group);
+                found.groups.set(item.kind, group);
+            }
             const button = document.createElement("button");
             button.className = "file-hit";
-            button.title = file;
-            button.setAttribute("aria-label", "Show in map " + (data.targets ? data.matchedSymbols[i] + " · " : "") + file);
-            icon(button, data.targets ? "table" : "file");
-            const slash = file.lastIndexOf("/");
-            const prefix = data.fileRoots ? roots.find(r => r.id === data.fileRoots[i])?.name + " / " : "";
-            const name = file.slice(slash + 1);
-            const symbol = data.matchedSymbols?.[i];
-            for (const value of [symbol ? symbol + " · " + name : name, prefix + (slash >= 0 ? file.slice(0, slash) : "")]) {
+            button.title = [item.label, item.detail].filter(Boolean).join("\n");
+            button.setAttribute("aria-label", "Show on the map " + [item.label, item.detail].filter(Boolean).join(", "));
+            if (item.kind === "file") fileIcon(button, item.file);
+            else icon(button, hitIcons[item.kind] ?? "file");
+            for (const value of [item.label, item.detail ?? ""]) {
                 const span = document.createElement("span");
                 span.textContent = value;
                 button.appendChild(span);
             }
-            button.addEventListener("click", () => go(i));
-            const index = hits.length;
+            button.addEventListener("click", () => go(item));
             button.addEventListener("keydown", event => {
+                const at = hits.indexOf(button);
                 if (event.key === "Escape") { closeFiles(); search.focus(); }
                 else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                     event.preventDefault();
-                    (hits[index + (event.key === "ArrowDown" ? 1 : -1)] ?? search).focus();
+                    if (event.key === "ArrowDown" && at >= hits.length - 3) searchMore();
+                    (hits[at + (event.key === "ArrowDown" ? 1 : -1)] ?? (event.key === "ArrowUp" ? search : button)).focus();
                 }
             });
             hits.push(button);
-            fileResults.appendChild(button);
+            group.appendChild(button);
+        }
+        found.loaded = offset + items.length;
+        found.end.replaceChildren();
+        resultsObserver?.disconnect();
+        if (found.loaded < found.total) {
+            const left = found.total - found.loaded;
+            const more = document.createElement("button");
+            more.className = "results-more-button";
+            more.textContent = "Show " + Math.min(searchPage, left) + " more · " + left.toLocaleString("en-US") + " left";
+            more.addEventListener("click", () => { searchMore(); search.focus(); });
+            found.end.appendChild(more);
+            if (typeof IntersectionObserver === "function") {
+                resultsObserver = new IntersectionObserver(entries => { if (entries.some(e => e.isIntersecting)) searchMore(); },
+                    { root: fileResults, rootMargin: "80px" });
+                resultsObserver.observe(found.end);
+            }
         }
         fileResults.hidden = false;
     }
+    fileResults.addEventListener("scroll", () => {
+        if (fileResults.scrollTop + fileResults.clientHeight >= fileResults.scrollHeight - 80) searchMore();
+    });
     window.addEventListener("pointerdown", event => {
         if (!event.target.closest("#find")) closeFiles();
     });
@@ -878,10 +960,73 @@
     zoomOut.addEventListener("click", () => zoom(transform.k / 1.25));
     scale.addEventListener("click", () => zoom(1));
     document.getElementById("fit").addEventListener("click", fit);
-    document.getElementById("refresh").addEventListener("click", () => vscode.postMessage({ type: "refresh", root: state.root }));
-    for (const id of ["scan", "first-scan"]) {
-        document.getElementById(id)?.addEventListener("click", () => vscode.postMessage({ type: "scan", ...scope() }));
+    const refreshButton = document.getElementById("refresh");
+    refreshButton.addEventListener("click", () => {
+        refreshButton.setAttribute("aria-busy", "true");
+        vscode.postMessage({ type: "refresh", root: state.root });
+    });
+    document.getElementById("first-scan")?.addEventListener("click", () => vscode.postMessage({ type: "scan", ...scope() }));
+    // One control for every scan: its main part runs a Normal Scan, the arrow offers the assisted ones.
+    const scanButton = document.getElementById("scan");
+    const scanMenu = document.getElementById("scan-menu");
+    const scanModes = [
+        { mode: "normal", label: "Normal Scan", detail: "Local analysis with saved decisions. No AI.", icon: "refresh" },
+        { mode: "changes", label: "AI-Assisted Scan of changes…", detail: "An agent reviews only what saved decisions do not cover.", icon: "assist" },
+        { mode: "full", label: "Full AI-Assisted Scan…", detail: "An agent reviews everything and replaces assisted hints.", icon: "assist" }
+    ];
+    function closeScanMenu(restore) {
+        if (!scanMenu || scanMenu.hidden) return;
+        scanMenu.hidden = true;
+        scanButton.setAttribute("aria-expanded", "false");
+        if (restore) scanButton.focus();
     }
+    function openScanMenu(focusLast = false) {
+        scanMenu.replaceChildren();
+        for (const item of scanModes) {
+            const option = document.createElement("button");
+            option.className = "scan-option";
+            option.setAttribute("role", "menuitem");
+            option.dataset.mode = item.mode;
+            icon(option, item.icon);
+            const text = document.createElement("span");
+            for (const [tag, value] of [["strong", item.label], ["span", item.detail]]) {
+                const part = document.createElement(tag);
+                part.textContent = value;
+                text.appendChild(part);
+            }
+            option.appendChild(text);
+            option.addEventListener("click", () => {
+                closeScanMenu(true);
+                if (item.mode === "normal") refreshButton.click();
+                else vscode.postMessage({ type: "scan", ...scope(), mode: item.mode });
+            });
+            scanMenu.appendChild(option);
+        }
+        scanMenu.hidden = false;
+        scanButton.setAttribute("aria-expanded", "true");
+        const options = scanMenu.children;
+        options[focusLast ? options.length - 1 : 0].focus();
+    }
+    scanButton.addEventListener("click", () => scanMenu.hidden ? openScanMenu() : closeScanMenu(true));
+    scanButton.addEventListener("keydown", event => {
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+        event.preventDefault();
+        openScanMenu(event.key === "ArrowUp");
+    });
+    scanMenu.addEventListener("keydown", event => {
+        const options = [...scanMenu.children], at = options.indexOf(document.activeElement);
+        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation?.(); closeScanMenu(true); }
+        else if (event.key === "Tab") closeScanMenu(false);
+        else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+            event.preventDefault();
+            const next = event.key === "Home" ? 0 : event.key === "End" ? options.length - 1
+                : (at + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
+            options[next].focus();
+        }
+    });
+    window.addEventListener("pointerdown", event => {
+        if (!event.target.closest(".scan-group")) closeScanMenu(false);
+    });
     compare.addEventListener("change", () => vscode.postMessage({ type: "group", root: state.root, id: compare.value }));
     rootSelect.addEventListener("change", () => vscode.postMessage({ type: "root", root: rootSelect.value }));
 
@@ -901,7 +1046,10 @@
             const setup = document.getElementById("setup");
             if (setup) {
                 setup.hidden = !data.setup;
-                for (const id of ["tabs", "find", "scan", "refresh"]) document.getElementById(id).hidden = !!data.setup;
+                for (const id of ["tabs", "find", "scan-group", "scan", "refresh"]) {
+                    const item = document.getElementById(id);
+                    if (item) item.hidden = !!data.setup;
+                }
             }
             inspectable = !!data.inspectable && !!inspector && data.view === "architecture";
             if (relation) {
@@ -1021,6 +1169,8 @@
             }
             vscode.setState(state);
             tools?.refresh(data);
+        } else if (data.type === "refreshed") {
+            refreshButton.removeAttribute("aria-busy");
         } else if (data.type === "apiRows") {
             api?.receive(data);
         } else if (data.type === "lens" || data.type === "impactChanged") {
@@ -1028,7 +1178,7 @@
         } else if (data.type === "details") {
             inspector?.render(data, roots);
         } else if (data.type === "results") {
-            displayFiles(data);
+            displayResults(data);
         } else if (data.type === "activity") {
             if (data.root !== state.root) return;
             for (const id of data.ids) {

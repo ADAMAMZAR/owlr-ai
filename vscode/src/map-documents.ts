@@ -56,7 +56,7 @@ function dataModel(after: MapModel, before?: MapModel) {
 }
 
 /** Match names beyond the visible page, without exporting the model list to the webview. */
-export function searchDocuments(model: MapModel, size: CanvasSize, query: string, offset: number) {
+export function searchDocuments(model: MapModel, size: CanvasSize, query: string, offset: number, limit = 8) {
     const term = query.trim().toLowerCase();
     const matches = (name?: string) => !!name?.toLowerCase().includes(term);
     const files: string[] = [], matchedSymbols: string[] = [], targets: Location[] = [];
@@ -65,12 +65,23 @@ export function searchDocuments(model: MapModel, size: CanvasSize, query: string
         const own = matches(entity.label) || matches(entity.model);
         const index = own ? -1 : entity.fields.findIndex(f => matches(f.name) || f.notes.some(n => n.startsWith("stored as ") && matches(n)));
         if (!own && index < 0) continue;
-        if (total++ < offset || files.length === 8) continue;
+        if (total++ < offset || files.length >= limit) continue;
         files.push(entity.file ?? "");
         matchedSymbols.push(entity.label + (index < 0 ? "" : "." + entity.fields[index].name));
         targets.push({ ...targetOf(entity), page: Math.floor(Math.max(0, index) / fieldCapacity(size)) });
     }
     return total ? { files, matchedSymbols, targets, total } : undefined;
+}
+
+/** Databases by name, also those known only from a dependency, a client or a schema file. */
+export function searchStores(after: MapModel, before: MapModel | undefined, query: string) {
+    const term = query.trim().toLowerCase();
+    const entities = [...dataModel(after, before).entities.values()];
+    const tables = new Map<string, number>();
+    for (const e of entities) if (e.store) tables.set(e.store, (tables.get(e.store) ?? 0) + 1);
+    const names = new Set([...tables.keys(), ...[...after.stores ?? [], ...before?.stores ?? []].map(s => s.store)]);
+    return [...names].filter(name => name && name.toLowerCase().includes(term)).sort().map(name => ({
+        name, tables: tables.get(name) ?? 0, target: { data: (tables.has(name) ? "db:" : "store:") + name } as Location }));
 }
 
 /** A snapshot of declarations and call sites. No connection to a database. */

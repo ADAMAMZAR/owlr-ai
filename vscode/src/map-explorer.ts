@@ -87,7 +87,7 @@ export class MapExplorer {
     }
 
     /** Snapshot-local substring search, bounded even when an extension matches every file. */
-    search(query: string, offset = 0, tree = false) {
+    search(query: string, offset = 0, tree = false, limit = 8) {
         const term = query.trim().toLowerCase().replaceAll("\\", "/");
         const files: string[] = [];
         const matchedSymbols: string[] = [];
@@ -100,7 +100,7 @@ export class MapExplorer {
                 symbol = declarations[path].find(s => s.name.toLowerCase().includes(term))?.name ?? "";
                 if (!symbol) continue;
             }
-            if (total++ >= offset && files.length < 8) {
+            if (total++ >= offset && files.length < limit) {
                 files.push(path);
                 matchedSymbols.push(symbol);
             }

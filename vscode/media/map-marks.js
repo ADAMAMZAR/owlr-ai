@@ -55,16 +55,22 @@ window.createMapMarks = function ({ svg, viewport, el, elements, frame, owner, g
         g.style.setProperty("--wash", mix(list, writes.length ? 15 : 6));
     }
 
-    /** What happened inside, in words and as a small count on the border. */
-    function describe(id, g, node, { parts = [], agents = [] } = {}) {
+    /** What happened inside, in words and as a small count on the border. A file
+     * counts its lines. A card counts its files, also those that may depend on a change. */
+    function describe(id, g, node, { parts = [], agents = [], lines } = {}) {
         if (!parts.length) return;
         const writes = parts.filter(([kind]) => written[kind]);
         const words = parts.map(([kind, count]) => count + " " + (written[kind]?.[2] ?? passive[kind] ?? kind));
+        if (writes.length && lines) words.push(lines[0] + " lines added", lines[1] + " lines removed");
         g.setAttribute("aria-description", words.join(", ") + (agents.length ? " · " + agents.join(", ") : ""));
         const shape = [...g.children].find(child => child.classList.contains("shape"));
-        if (!node || node.chip || node.data || node.api || node.kind === "file" || !shape) return;
-        const labels = writes.length ? writes.map(([kind, count]) => [written[kind][0] + count, kind])
-            : [[parts[0][1] + " " + passive[parts[0][0]], parts[0][0]]];
+        if (!node || node.chip || node.data || node.api || !shape) return;
+        const maybe = parts.find(([kind]) => kind === "potential");
+        const labels = node.kind === "file"
+            ? writes.length && lines ? [["+" + lines[0], "added"], ["−" + lines[1], "removed"]].filter(([label]) => label.slice(1) !== "0") : []
+            : writes.length ? [...writes.map(([kind, count]) => [written[kind][0] + count, kind]), ...maybe ? [[maybe[1] + " " + passive.potential, "potential"]] : []]
+                : [[parts[0][1] + " " + passive[parts[0][0]], parts[0][0]]];
+        if (!labels.length) return;
         const width = labels.reduce((n, [label]) => n + label.length * 7 + 7, 9);
         const at = el("g", { class: "mark-badge", "aria-hidden": "true",
             transform: "translate(" + (node.x + node.w - 12) + " " + (node.y + node.h) + ")" }, g);

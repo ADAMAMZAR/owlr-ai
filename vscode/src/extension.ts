@@ -3,6 +3,8 @@ import { spawn } from "node:child_process";
 import { realpath, readFile } from "node:fs/promises";
 import { Contents, ImpactLog, Operation, touchedLines } from "./map-impact";
 import { ImpactRecorder, removedFiles, succeeded, taskId } from "./map-recorder";
+import { trackedFiles } from "./map-git";
+import { Removals } from "./map-removals";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { resolveEdits, FileChange, LineEdit, toolChanges } from "./patch";
@@ -117,20 +119,32 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
     // Structure snapshots per workspace root. `owlr map` runs here, in the
     // extension: its output never enters an agent's context.
     const structures = new Map<string, { tracker: StructureTracker; dir: string; watcher: vscode.FileSystemWatcher }>();
-    const impacts = new ImpactLog(context.workspaceState.get("owlr.impact.v1", []));
+    const impacts = new ImpactLog(context.workspaceState.get("owlr.impact.v1", []), context.workspaceState.get("owlr.impact.chats.v1", []), {
+        prompt: id => groups.promptTitle(id),
+        chat(agent, session) {
+            const provider = Object.keys(names).find(key => names[key] === agent) ?? agent;
+            return validProvider(provider) ? tracker.entry(provider, session)?.title : undefined;
+        }
+    });
     let impactTimer: ReturnType<typeof setTimeout> | undefined;
     function saveImpacts() {
         clearTimeout(impactTimer);
         impactTimer = undefined;
-        return context.workspaceState.update("owlr.impact.v1", impacts.snapshot());
+        return Promise.all([context.workspaceState.update("owlr.impact.v1", impacts.snapshot()),
+            context.workspaceState.update("owlr.impact.chats.v1", impacts.chatSnapshot())]);
     }
     context.subscriptions.push({ dispose: () => { if (impactTimer) void saveImpacts(); } });
-    function touch(root: string, group: string, file: string, agent: string, operation: Operation, edits?: LineEdit[], contents?: Contents) {
-        if (!vscode.workspace.isTrusted || !impacts.record(root, group, agent, file, operation, Date.now(), edits, contents)) return;
+    function touch(root: string, group: string, file: string, agent: string, operation: Operation, edits?: LineEdit[], contents?: Contents,
+        session?: string, deletedAt?: number) {
+        if (!vscode.workspace.isTrusted || !impacts.record(root, group, agent, file, operation, deletedAt ?? Date.now(),
+            edits, contents, session, deletedAt !== undefined)) return;
         impactTimer ??= setTimeout(saveImpacts, 500);
         MapPanel.current?.activity(root, file, agent, edits && touchedLines(edits), operation === "read" ? "read" : "edit");
     }
     const recorder = new ImpactRecorder(() => folderMonitors.keys(), impacts, touch);
+    const removals = new Removals(impacts, trackedFiles,
+        (root, task, file, agent, session, time) => touch(root, task, file, agent, "removed", undefined, undefined, session, time));
+    context.subscriptions.push(removals);
     function structureEdit(root: string, group: string, file: string) {
         structures.get(root)?.tracker.edit(group, groups.structureBefore(group, root), file);
     }
@@ -192,7 +206,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         preferences: context.workspaceState,
         impacts,
         status: root => scans.status(root),
-        scan: root => scans.choose(root),
+        scan: (root, mode) => scans.choose(root, mode),
         workspace: models => matchWorkspace(mapExecutable(), models),
         roots() {
             if (!vscode.workspace.isTrusted) return [];
@@ -744,6 +758,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 })), (change, thread, group) => void recorder.change(root, root, change, "Codex Desktop", origins.fromThread(thread), group)
                     .catch(error => log.warn(String(error))));
         let desktop: vscode.Disposable | undefined;
+        let deletions: vscode.FileSystemWatcher | undefined;
         function stopMonitor() {
             readTargets.delete(root);
             if (!readTargets.size) { desktopReads?.dispose(); desktopReads = undefined; }
@@ -751,18 +766,23 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             dropLives(live => live.root === root);
             desktop?.dispose();
             desktop = undefined;
+            deletions?.dispose();
+            deletions = undefined;
             stopStructure(root);
         }
         function updateMonitor() {
             if (!watchEnabled) stopMonitor();
             else if (!desktop && !stopped) {
                 desktop = startDesktop();
+                // Shell commands delete files without a hook event. Live Impact credits the agent at work.
+                deletions = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "**/*"), true, true, false);
+                deletions.onDidDelete(uri => { if (vscode.workspace.isTrusted) removals.deleted(root, uri.fsPath); });
                 readTargets.set(root, (thread, turn, { file, lines }) => {
                     if (!ready.has(key) || stopped || disposed || !watchEnabled) return;
                     const origin = origins.fromThread(thread);
                     observe(origin, { kind: origin.kind, title: origin.title, file });
                     if (origin.session) impacts.close(root, origin.session);
-                    touch(root, thread.id + "/" + turn, file, "Codex Desktop", "read");
+                    touch(root, thread.id + "/" + turn, file, "Codex Desktop", "read", undefined, undefined, origin.session);
                     enqueue(origin, () => stopped, undefined, async receipt => {
                         void queue.append(() => showPreview({ reason: "read", path: file, lines }, receipt));
                     });
@@ -835,6 +855,8 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                     dropLives(live => live.session === origin.session && (event.phase === "sessionEnd"
                         || (event.phase === "subagentStop" ? live.subagent === origin.subagent
                             : event.phase !== "subagentStart" && !live.subagent)));
+                    // A finished answer deletes nothing more.
+                    if (!origin.subagent && ["turnEnd", "sessionEnd"].includes(event.phase)) impacts.rest(origin.session);
                     // Until it touches a file, an open session is all there is to show.
                     if (!origin.subagent && (event.phase === "sessionStart" ? impacts.open(root, providerName(agent), origin.session)
                         : ["turnEnd", "sessionEnd"].includes(event.phase) && impacts.close(root, origin.session))) {
@@ -865,7 +887,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 const preview = read && await ownedBy(root, details.file!);
                 const asRead = { ...event, kind: "preview", reason: "read", path: details.file, lines: null };
                 const activity = preview ? asRead : event;
-                await recorder.event(root, read ? asRead : event, origin).catch(error => log.warn(String(error)));
+                await recorder.event(root, read ? asRead : event, origin, turns).catch(error => log.warn(String(error)));
                 const live = event.action === "edit" ? lives.confirm(String(event.tool_use_id)) : undefined;
                 if (received === generation) {
                     const turn = agent === "codex" && event.turn_id ? turns.get((event.agent_id || event.session_id) + "/" + event.turn_id)

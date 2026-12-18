@@ -328,6 +328,30 @@ const tests = {
         assert.deepEqual(session.files.map(f => [f.file, f.op]), [["caller.py", "read"], ["value.py", "read"]]);
         assert.ok(session.files.every(f => !f.write));
         assert.deepEqual(task("impact/update").files.map(f => [f.file, f.op]), [["value.py", "edited"], ["caller.py", "read"]]);
+        const impacts = panel.source.impacts;
+        const report = selection => impacts.report(panel.root, selection, panel.explorer, panel.scene);
+        // A verification read without a turn arrives after the confirmed edit.
+        await read(file);
+        await until(() => panel.scene && impacts.snapshot()[0].id === session.id);
+        const latest = report("prompt:Claude Code");
+        assert.equal(latest.selected, "impact/update");
+        assert.equal(latest.rows[0].kind, "edited");
+        const chat = latest.options.find(o => o.id === latest.selected).chat;
+        assert.ok(latest.chats.some(c => c.id === chat));
+        assert.equal(report("agent:Claude Code").chat, chat);
+        fs.writeFileSync(caller.file, "from value import n as result\n");
+        await hook("impact", { hook_event_name: "PostToolUse", tool_name: "Edit", tool_use_id: "edit-caller",
+            turn_id: "rename", tool_input: { file_path: caller.file, old_string: "n", new_string: "n as result" },
+            tool_response: { structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1,
+                lines: ["-from value import n", "+from value import n as result"] }] } });
+        await until(() => task("impact/rename")?.files.some(f => f.write === "edited"));
+        assert.equal(report("prompt:Claude Code").selected, "impact/rename");
+        const entire = report("agent:Claude Code");
+        assert.equal(entire.chat, chat);
+        assert.equal(entire.selected, undefined);
+        assert.deepEqual(entire.rows, report(chat).rows);
+        assert.deepEqual(report(chat).rows.filter(r => r.kind === "edited").map(r => r.file), ["caller.py", "value.py"]);
+        assert.equal(report("impact/update").rows.find(r => r.file === "caller.py").kind, "read");
     },
     async "Project Map: Live Impact records every agent with Follow off and unsaved changes"() {
         const { hook, file } = project("parallel.py", "n = 1\n");

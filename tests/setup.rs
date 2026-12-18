@@ -332,7 +332,7 @@ fn init_merges_both_user_configs_and_is_repeatable() {
     );
     let configs = [fs::read(&claude).unwrap(), fs::read(&codex).unwrap()];
     for (bytes, agent, matcher) in [
-        (&configs[0], "claude-code", "^(Edit|Write)$"),
+        (&configs[0], "claude-code", "^(Edit|Write|Read)$"),
         (&configs[1], "codex", "^apply_patch$"),
     ] {
         let config: Value = serde_json::from_slice(bytes).unwrap();
@@ -356,8 +356,23 @@ fn init_merges_both_user_configs_and_is_repeatable() {
         }
     }
     assert!(owlr(root, &["init", "--all"]).status.success());
-    assert_eq!(fs::read(claude).unwrap(), configs[0]);
+    assert_eq!(fs::read(&claude).unwrap(), configs[0]);
     assert_eq!(fs::read(codex).unwrap(), configs[1]);
+
+    // An earlier install listened to edits only. Its own group gains reads in
+    // place, so an edit is never reported twice.
+    let mut older: Value = serde_json::from_slice(&configs[0]).unwrap();
+    older["hooks"]["PostToolUse"][1]["matcher"] = json!("^(Edit|Write)$");
+    fs::write(&claude, older.to_string()).unwrap();
+    let status = String::from_utf8(owlr(root, &["status"]).stdout).unwrap();
+    assert!(status.contains("Setup needed"), "{status}");
+    assert_eq!(hook_status(root, "claude-code")["active"], 6);
+    assert!(owlr(root, &["init", "--all"]).status.success());
+    let updated: Value = serde_json::from_slice(&fs::read(&claude).unwrap()).unwrap();
+    let groups = updated["hooks"]["PostToolUse"].as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0], custom);
+    assert_eq!(groups[1]["matcher"], "^(Edit|Write|Read)$");
 }
 
 #[test]

@@ -9,8 +9,10 @@ import type { Scene } from "./map-layout";
 const priority = ["potential", "read", "intent", "edited", "added", "removed", "conflict"];
 /** Green, yellow and red come first, then what did not change. */
 const shown = ["added", "edited", "removed", "conflict", "intent", "read", "potential"];
-type Entry = { op: string; parts: Map<string, number>; agents: Set<string> };
-export type Mark = [id: string, op: string, more: { parts: [string, number][]; agents: string[] }];
+const writes = new Set(["added", "edited", "removed"]);
+/** `lines` is null once a change without line counts reached the card. */
+type Entry = { op: string; parts: Map<string, number>; agents: Set<string>; lines?: [number, number] | null };
+export type Mark = [id: string, op: string, more: { parts: [string, number][]; agents: string[]; lines?: [number, number] }];
 
 /** One name, and one colour, for the desktop and terminal editions of an agent. */
 export function agentName(agent: string) {
@@ -33,20 +35,22 @@ export class Marks {
         if (!scene.api) for (const n of scene.nodes) if (n.file) this.cards.set(n.file, [...this.cards.get(n.file) ?? [], n.id]);
     }
 
-    add(id: string, op: string, agent?: string) {
-        const entry = this.all.get(id) ?? { op, parts: new Map(), agents: new Set() };
+    add(id: string, op: string, agent?: string, lines?: [number, number]) {
+        const entry: Entry = this.all.get(id) ?? { op, parts: new Map(), agents: new Set() };
         if (priority.indexOf(op) > priority.indexOf(entry.op)) entry.op = op;
         entry.parts.set(op, (entry.parts.get(op) ?? 0) + 1);
         if (agent) entry.agents.add(agent);
+        if (writes.has(op)) entry.lines = !lines || entry.lines === null ? null
+            : entry.lines ? [entry.lines[0] + lines[0], entry.lines[1] + lines[1]] : lines;
         this.all.set(id, entry);
     }
 
     /** Counts the file once on every card that contains it. */
-    file(file: string, op: string, agent?: string, pkg?: string) {
+    file(file: string, op: string, agent?: string, pkg?: string, lines?: [number, number]) {
         const ids = new Set([...this.explorer?.locate(file) ?? [], ...this.cards.get(file) ?? [], ...pkg === undefined ? [] : ["pkg:" + pkg]]);
         for (const id of [...ids]) if (this.ranges.has(id)) ids.add(this.ranges.get(id)!);
         let found = false;
-        for (const id of ids) if (this.visible.has(id)) { this.add(id, op, agent); found = true; }
+        for (const id of ids) if (this.visible.has(id)) { this.add(id, op, agent, lines); found = true; }
         if (!found && op !== "potential") this.outside++;
     }
 
@@ -65,7 +69,8 @@ export class Marks {
     }
 
     list(): Mark[] {
-        return [...this.all].map(([id, { op, parts, agents }]) => [id, op, {
-            parts: [...parts].sort((a, b) => shown.indexOf(a[0]) - shown.indexOf(b[0])), agents: [...agents].sort() }]);
+        return [...this.all].map(([id, { op, parts, agents, lines }]) => [id, op, {
+            parts: [...parts].sort((a, b) => shown.indexOf(a[0]) - shown.indexOf(b[0])), agents: [...agents].sort(),
+            ...lines ? { lines } : {} }]);
     }
 }

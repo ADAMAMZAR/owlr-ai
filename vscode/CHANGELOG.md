@@ -4,6 +4,16 @@
 
 ### Added
 
+- In the map's **Last AI Changes** list, select a single prompt or **Entire chat** to see the net changes across prompts. A read without a prompt ID no longer hides the latest prompt's changes in that chat.
+- **Last AI Changes** starts with the latest chat, so the files an agent read before its first change stay listed. Choose **Latest prompt** to see only the prompt being answered. The choice stays when you switch agent or folder.
+- Live Impact lists the files that Claude Code reads with its own Read tool, grouped with the prompt being answered. Run `owlr init` again to update the Claude Code hook.
+- A file that an agent created is marked **U** in Live Impact, as in VS Code. Each agent's row says what that agent did, so a file created by one agent and changed by another shows **U** and **M**.
+- Live Impact marks shell deletions as **D** for the session active when the file disappeared, even if a different chat starts during verification. The file must be known to that session or tracked by Git, and only one session can be active.
+- File cards show lines added and removed in Git and Live Impact. Restoring part of an edit reduces the net counts for the prompt and chat. Component cards in Live Impact also count the files that may depend on the change.
+- Click a card in **Architecture** to review its warnings in the inspector. **Warnings** in the map footer hides or shows the yellow badges, and each warning stays in the inspector.
+- Follow API references and handlers in the editor beside the map without opening a new editor group for every jump.
+- **Live Impact** is a map layer: turn it on in the footer to colour what agents read and change without opening a list. **Last AI Changes**, **Git** and **Cleanup** open their lists from the other side of the footer. While a list is open, the map shows what it lists and Live Impact waits.
+- **Find in map** also finds components, modules, services and resources, databases, tables and fields, endpoints, screens and commands, grouped by kind with the current tab's groups first. More results load as you scroll.
 - Project Map detects static Express and Hono HTTP routes and links matching client requests.
 - `owlr status` reports Gemini CLI hook health in its own section, separate from Antigravity Desktop. It shows how many Owlr hooks are active and whether the settings are missing, disabled or unreadable.
 - Project Map detects static FastAPI routes and links matching client requests.
@@ -25,7 +35,7 @@
 - `owlr read` and `owlr preview` reach the editor that owns the file even when a task starts outside its workspace.
 - **Live Impact** shows the work of agents in every folder of the workspace, also on the workspace overview, and marks the cards of the other projects. It counts the net result of a task: a file that was created and deleted, or edited back to its earlier content, is not listed. Files that may be affected are marked **R** (related).
 - The map blinks where an agent is working: yellow where it changes files and blue where it reads them.
-- Hide the list of **Live Impact**, **Git** or **Cleanup** and keep the tool on. Select its button again to show the list.
+- Close the list of **Last AI Changes**, **Git** or **Cleanup** with its footer button or Escape.
 - The **Live Impact** and **Git** panels group files by what happened to them. Each row shows the name, the folder and the time or line counts, and opens the file on the map or in the editor.
 - **Git** and **Live Impact** dim what was not touched. A component with created, modified and deleted files mixes green, yellow and red and shows how many of each it has.
 - Explore API routes on a continuous, zoomable canvas with color-coded methods. Inspect declarations, callers, file dependencies and data references. Live Impact highlights matching endpoint lines and possible effects separately.
@@ -55,6 +65,9 @@
 
 ### Changed
 
+- The map lists show placeholders while they load and add rows as you scroll. **Git** starts reading when the pointer reaches its button and runs its Git commands in parallel.
+- **Follow** on the map sits next to the zoom controls. While it is on, a dot blinks in its icon.
+- The map has one **Scan** button for a Normal Scan. Its arrow offers **AI-Assisted Scan of changes** and **Full AI-Assisted Scan**.
 - Browse Change Groups shows each group's file count, like the Last AI Changes view.
 - The first Project Map scan per repository requires **Owlr AI: Scan Project**. Choose Codex or Claude Code and a model, review the metadata and confirm. Owlr saves validated hints in `.owlr/project.json`. Automatic scans stay local. Run another AI-Assisted Scan explicitly to replace those hints.
 - Project Map has a new toolbar, node icons and zoom controls. Search the current view by name, file or row, and hover or focus a node to highlight its connections.

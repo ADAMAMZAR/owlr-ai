@@ -148,14 +148,26 @@ exports.run = async () => {
         assert.equal(handler.file, "api/routes/items.py");
         const reference = panel.scene.api.selection.references.find(r => r.name === "authorize");
         assert.equal(reference?.file, "api/auth.py");
-        await panel.receive({ type: "open", file: reference.file, line: reference.line, root: panel.root, revision: panel.revision });
-        await until(() => vscode.window.activeTextEditor?.selection.active.line === reference.line - 1 &&
-            path.relative(panel.root, vscode.window.activeTextEditor.document.uri.fsPath) === path.normalize(reference.file));
+        assert.equal(reference.line, 1);
+        const openSource = async ({ file, line }) => {
+            const root = panel.root;
+            const column = panel.fileColumn();
+            await panel.receive({ type: "open", file, line, root, revision: panel.revision });
+            await until(() => vscode.window.activeTextEditor?.selection.active.line === line - 1 &&
+                path.relative(root, vscode.window.activeTextEditor.document.uri.fsPath) === path.normalize(file)).catch(error => {
+                const active = vscode.window.activeTextEditor;
+                log(JSON.stringify({ file, line, sameRoot: panel.root === root,
+                    active: active && path.relative(root, active.document.uri.fsPath), activeLine: active && active.selection.active.line + 1,
+                    visible: vscode.window.visibleTextEditors.map(e => path.relative(root, e.document.uri.fsPath)) }));
+                throw error;
+            });
+            assert.equal(panel.root, root);
+            assert.equal(vscode.window.activeTextEditor.viewColumn, column, "API jumps stay in the source group beside the map");
+        };
+        await openSource(reference);
         log("ok   API activity matches the handler body and a resolved reference opens its declaration");
         assert.ok(handler.line > 0);
-        await panel.receive({ type: "open", file: handler.file, line: handler.line, root: panel.root, revision: panel.revision });
-        await until(() => vscode.window.activeTextEditor?.selection.active.line === handler.line - 1 &&
-            path.relative(panel.root, vscode.window.activeTextEditor.document.uri.fsPath) === path.normalize(handler.file));
+        await openSource(handler);
         assert.ok(panel.model.cleanup);
         log("ok   Routes & API reaches the exact handler source line and the normal scan includes cleanup coverage");
         await panel.visit(roots[1].id);

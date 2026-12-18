@@ -1,51 +1,207 @@
+import { createHash } from "node:crypto";
 import * as path from "node:path";
 import { isInside } from "./workspace";
 import type { MapExplorer } from "./map-explorer";
 import type { Location, Scene } from "./map-layout";
-import type { Lines, LineEdit } from "./patch";
+import { diffLines, maxDiffRounds, type Lines, type LineEdit } from "./patch";
 import { agentName, Marks } from "./map-marks";
 
 export type Operation = "read" | "intent" | "added" | "edited" | "removed";
-/** Digests of a file before the first change of a task and after its latest one. */
-export type Contents = { before?: string; after?: string };
+/** The current lines are only used during recording. History keeps digests and counts. */
+export type Contents = { before?: string; after?: string; lines?: number; current?: string[] };
 /** The digest of a file that does not exist. */
 export const absent = "-";
-type Touch = { file: string; op: Operation; time: number; write?: Operation; ranges?: Lines[]; base?: string; now?: string };
+/** `plus` and `minus` count the lines a task added and removed, net of its own later edits. */
+type Touch = { file: string; op: Operation; time: number; write?: Operation; ranges?: Lines[]; base?: string; now?: string;
+    lines?: number; plus?: number; minus?: number; digests?: LineEdit[] };
 /** Agents work together when their latest events are this close. */
 const recent = 12 * 60 * 60 * 1000;
 /** Without an end event, a session that touches nothing for this long is not listed. */
 const quiet = 60 * 60 * 1000;
-type Task = { root: string; id: string; agent: string; files: Touch[]; truncated?: boolean };
+/** A session that reported nothing for this long is no longer at work, even without an end event. */
+const busyMs = 5 * 60 * 1000;
+type Task = { root: string; id: string; agent: string; files: Touch[]; chat?: string; truncated?: boolean };
 type Root = { id: string; name: string };
+
+// Older snapshots only have task IDs. Recover known formats, never group by agent alone.
+function chatId(agent: string, id: string, session?: string) {
+    const name = agentName(agent);
+    if (!session) {
+        const parts = id.split("/");
+        if (id.startsWith("session:")) session = parts.slice(1).join("/");
+        else if (parts.length === 2 && (name === "Codex" || name === "Claude Code")) session = parts[0];
+        else if (parts[0] === agent.toLowerCase()) session = parts[1];
+    }
+    return session ? "chat:" + name + "/" + session : undefined;
+}
+
+function entry(list: Task[], root: string, id: string, agent: string, chat?: string, time = Infinity) {
+    const i = list.findIndex(t => t.root === root && t.id === id && t.chat === chat && agentName(t.agent) === agentName(agent));
+    const task: Task = i < 0 ? { root, id, agent, chat, files: [] } : list.splice(i, 1)[0];
+    // A watcher confirmation can arrive after the next prompt has already started.
+    const latest = Math.max(time, task.files[0]?.time ?? time);
+    let index = 0;
+    while (index < list.length && list[index].files[0].time > latest) index++;
+    list.splice(index, 0, task);
+    list.length = Math.min(32, list.length);
+    return task;
+}
+
+/** Apply the same event to the prompt and the chat, each with its own starting contents. */
+function update(task: Task, next: Touch, edits?: LineEdit[], hashes?: LineEdit[], current?: string[]) {
+    const { file, op, time } = next;
+    const old = task.files.findIndex(f => f.file === file);
+    const previous = old < 0 ? undefined : task.files.splice(old, 1)[0];
+    const base = previous?.write ? previous.base : next.base;
+    const now = next.write ? next.now : previous?.now;
+    let write = next.write ?? previous?.write;
+    if (write && write !== "removed" && previous?.write) write = base === absent ? "added" : "edited";
+    const prior = !previous?.write || undone(previous) ? [] : previous.digests;
+    const digests = !next.write ? previous?.digests : write === "edited" && hashes && prior ? compose(prior, hashes, current) : undefined;
+    const counted = !digests && next.write && edits
+        ? lineChanges(edits, op === "edited" && previous && !undone(previous) ? previous.ranges : undefined) : undefined;
+    const totals = next.write && digests ? lineChanges(digests) : {
+        ranges: !next.write ? previous?.ranges : counted ? counted.ranges : next.ranges,
+        ...lineTotals(previous, next, write, counted)
+    };
+    const lines = next.write ? next.lines : previous?.lines;
+    let index = 0;
+    while (index < task.files.length && task.files[index].time > time) index++;
+    task.files.splice(index, 0, { file, op, time, write, base, now, lines, digests, ...totals });
+    if (task.files.length > 1000) {
+        // A broad read during verification should not evict an earlier edit.
+        let drop = task.files.length - 1;
+        while (drop >= 0 && task.files[drop].write && !undone(task.files[drop])) drop--;
+        task.files.splice(drop, 1);
+        task.truncated = true;
+    }
+}
 
 /** A file that a task changed and then put back as it was. */
 function undone(f: Touch) {
     return !!f.write && f.base !== undefined && f.base === f.now;
 }
 
+/** Lines added and removed, when every change to the file could be counted. */
+function lineCount(f: Touch): [number, number] | undefined {
+    return f.write && f.plus !== undefined && f.minus !== undefined ? [f.plus, f.minus] : undefined;
+}
+
 // Edits use post-edit, zero-based line offsets. Rebase earlier task ranges
 // and discard deleted lines instead of attributing them to the next handler.
 export function touchedLines(edits: LineEdit[], previous: Lines[] = []): Lines[] {
-    let ranges = previous;
+    return lineChanges(edits, previous).ranges;
+}
+
+// Keep only the changed line fingerprints that fit the diff algorithm's edit budget.
+function digestCount(edits: LineEdit[]) {
+    return edits.reduce((n, e) => n + e.removed.length + e.inserted.length, 0);
+}
+function digest(line: string) {
+    return createHash("sha256").update(line).digest("base64url").slice(0, 16);
+}
+function lineDigests(edits: LineEdit[]) {
+    if (digestCount(edits) > maxDiffRounds) return;
+    return edits.map(e => ({ start: e.start, removed: e.removed.map(digest), inserted: e.inserted.map(digest) }));
+}
+
+/** Reverse both sets of hunks on the current lines, then compare the endpoints.
+ * The unchanged lines between hunks matter when a restored line is duplicated. */
+function compose(previous: LineEdit[], edits: LineEdit[], current?: string[]) {
+    if (!previous.length) return edits;
+    if (!edits.length) return previous;
+    const offset = Math.min(previous[0].start, edits[0].start);
+    const delta = edits.reduce((n, e) => n + e.inserted.length - e.removed.length, 0);
+    const end = (h: LineEdit) => h.start + h.inserted.length;
+    const limit = Math.max(end(previous.at(-1)!) + delta, end(edits.at(-1)!));
+    if (current && limit > current.length) return;
+    // Keep references to unchanged lines between distant edits. Only hash a
+    // line when comparing it to a saved digest or retaining a changed span.
+    const after = Array.from({ length: limit - offset - (current ? 0 : delta) }, (_, i) => "#" + i);
+    if (!current) {
+        for (const h of previous) after.splice(h.start - offset, h.inserted.length, ...h.inserted);
+        for (const h of edits) after.splice(h.start - offset, h.removed.length, ...h.inserted);
+    }
+    const before = after.slice();
+    for (const changes of [edits, previous]) for (let i = changes.length - 1; i >= 0; i--) {
+        const h = changes[i];
+        before.splice(h.start - offset, h.inserted.length, ...h.removed);
+    }
+    const cache = new Map<string, string>();
+    const value = (ref: string) => current![offset + Number(ref.slice(1))];
+    const hash = (ref: string) => {
+        if (!current || ref[0] !== "#") return ref;
+        if (!cache.has(ref)) cache.set(ref, digest(value(ref)));
+        return cache.get(ref)!;
+    };
+    const net = diffLines(before, after, (a, b) => a === b ||
+        (current && a[0] === "#" && b[0] === "#" ? value(a) === value(b) : hash(a) === hash(b)));
+    if (digestCount(net) > maxDiffRounds) return;
+    return net.map(h => ({ start: h.start + offset, removed: h.removed.map(hash), inserted: h.inserted.map(hash) }));
+}
+
+/** The lines that edits add and remove. Lines the task wrote earlier, in `previous`,
+ * are its own: rewriting them changes neither count, removing them takes them back. */
+export function lineChanges(edits: LineEdit[], previous: Lines[] = []) {
+    let ranges = previous, plus = 0, minus = 0;
     for (const { start, removed, inserted } of edits) {
-        const delta = inserted.length - removed.length;
+        const delta = inserted.length - removed.length, end = start + removed.length;
         const next: Lines[] = [];
+        let own = 0;
         for (const [a, b] of ranges) {
+            own += Math.max(0, Math.min(b + 1, end) - Math.max(a, start));
             if (a < start) next.push([a, Math.min(b, start - 1)]);
-            if (b >= start + removed.length) next.push([Math.max(start + removed.length, a) + delta, b + delta]);
+            if (b >= end) next.push([Math.max(end, a) + delta, b + delta]);
         }
+        plus += inserted.length - own;
+        minus += removed.length - own;
         if (inserted.length) next.push([start, start + inserted.length - 1]);
         ranges = next.slice(-64);
     }
-    return ranges;
+    return { ranges, plus, minus };
+}
+
+/** Net line counts of a file for a task. Unknown when an edit could not be located. */
+function lineTotals(previous: Touch | undefined, next: Touch, write: Operation | undefined, counted?: { plus: number; minus: number }) {
+    const known = (t?: Touch): t is Touch & { plus: number; minus: number } => t?.plus !== undefined && t.minus !== undefined;
+    if (!next.write) return previous?.write ? { plus: previous.plus, minus: previous.minus } : {};
+    // A new file is new in full, whatever happened to it since.
+    if (write === "added") return next.lines === undefined ? {} : { plus: next.lines, minus: 0 };
+    if (write === "removed") {
+        if (previous?.write === "removed") return { plus: previous.plus, minus: previous.minus };
+        // Every line it had before the task is gone.
+        return previous?.write === "edited" && known(previous) && previous.lines !== undefined
+            ? { plus: 0, minus: Math.max(0, previous.lines - previous.plus + previous.minus) } : {};
+    }
+    // An older snapshot or a large rewrite can lack the baseline needed to
+    // recognize restored lines. Do not present cumulative counts as a net diff.
+    if (!counted || (previous?.write && !undone(previous))) return {};
+    return { plus: counted.plus, minus: counted.minus };
 }
 
 // Keep only relative paths, event metadata and content digests. Never save a prompt, diff or source text.
 export class ImpactLog {
     /** Sessions that have not touched a file yet. They end with the window. */
     private readonly sessions = new Map<string, { root: string; agent: string; time: number }>();
-    constructor(private tasks: Task[] = []) {}
+    /** The latest task of each session that is still answering, by agent and session. */
+    private readonly working = new Map<string, { agent: string; session: string; id: string; time: number;
+        known?: Map<string, Set<string>> }>();
+    constructor(private tasks: Task[] = [], private chats: Task[] = [], private readonly titles?: {
+        prompt(id: string): string | undefined;
+        chat(agent: string, session: string): string | undefined;
+    }) {
+        // Seed the chat totals once from the prompts still available on upgrade.
+        const restore = !chats.length;
+        for (const task of [...tasks].reverse()) {
+            task.chat ??= chatId(task.agent, task.id);
+            if (!task.chat || !restore) continue;
+            const chat = entry(chats, task.root, task.chat, task.agent);
+            for (const file of [...task.files].reverse()) update(chat, file);
+            if (task.truncated) chat.truncated = true;
+        }
+    }
     snapshot() { return this.tasks; }
+    chatSnapshot() { return this.chats; }
 
     open(root: string, agent: string, session: string, time = Date.now()) {
         const key = root + "\n" + session;
@@ -57,59 +213,106 @@ export class ImpactLog {
     /** Returns whether the session was waiting. */
     close(root: string, session: string) { return this.sessions.delete(root + "\n" + session); }
 
-    record(root: string, id: string, agent: string, absolute: string, op: Operation, time = Date.now(), edits?: LineEdit[], contents: Contents = {}) {
+    record(root: string, id: string, agent: string, absolute: string, op: Operation, time = Date.now(), edits?: LineEdit[],
+        contents: Contents = {}, session?: string, inferred = false) {
         if (!id || !path.isAbsolute(absolute) || !isInside(root, absolute)) return;
         const file = path.relative(root, absolute).split(path.sep).join("/");
         if (!file) return;
-        const i = this.tasks.findIndex(t => t.root === root && t.id === id);
-        const task: Task = i < 0 ? { root, id, agent, files: [] } : this.tasks.splice(i, 1)[0];
-        const old = task.files.findIndex(f => f.file === file);
-        const previous = old < 0 ? undefined : task.files.splice(old, 1)[0];
-        const write = op === "read" || op === "intent" ? previous?.write :
-            op === "edited" && previous?.write === "added" ? "added" : op;
-        const ranges = op === "read" || op === "intent" ? previous?.ranges :
-            edits && touchedLines(edits, op === "edited" ? previous?.ranges : undefined);
-        const writes = op === "added" || op === "edited" || op === "removed";
-        // The content before the task is the one before its first change.
-        const base = previous?.write ? previous.base : op === "added" ? absent : writes ? contents.before : undefined;
-        const now = op === "removed" ? absent : writes ? contents.after : previous?.now;
-        task.files.unshift({ file, op, time, write, ranges, ...base === undefined ? {} : { base }, ...now === undefined ? {} : { now } });
-        if (task.files.length > 1000) { task.files.pop(); task.truncated = true; }
-        this.tasks.unshift(task);
-        this.tasks.length = Math.min(32, this.tasks.length);
+        const chat = chatId(agent, id, session);
+        const next: Touch = { file, op, time, write: op === "read" || op === "intent" ? undefined : op,
+            base: op === "added" ? absent : contents.before, now: op === "removed" ? absent : contents.after,
+            lines: op === "removed" ? undefined : contents.lines };
+        const hashes = op === "edited" && edits ? lineDigests(edits) : undefined;
+        update(entry(this.tasks, root, id, agent, chat, time), next, edits, hashes, contents.current);
+        // Keep the net change even when earlier prompts fall out of the history.
+        if (chat) update(entry(this.chats, root, chat, agent, undefined, time), next, edits, hashes, contents.current);
+        // A delayed filesystem observation must never restart a finished session.
+        if (session && !inferred) {
+            const key = agentName(agent) + "\n" + session;
+            this.working.delete(key);
+            this.working.set(key, { agent, session, id, time });
+            if (this.working.size > 64) this.working.delete(this.working.keys().next().value!);
+        }
         return file;
     }
 
-    /** A selection is a task, "agent:" with a name for its latest task, or
-     * empty for the latest task of every agent that worked recently. */
-    private choose(tasks: Task[], selection: string, waiting: Set<string>) {
+    /** The session finished its answer, or ended. */
+    rest(session: string) {
+        for (const [key, w] of this.working) if (w.session === session) this.working.delete(key);
+    }
+
+    /** The only session at work at `time`, with the files of `root` that its task and
+     * chat know. Several at once cannot tell who removed a file. */
+    worker(root: string, time = Date.now()) {
+        const busy = [...this.working.values()].filter(w => w.time <= time && time - w.time < busyMs);
+        if (busy.length !== 1) return undefined;
+        const [w] = busy;
+        // A directory removal may send thousands of events between two agent actions.
+        w.known ??= new Map();
+        let known = w.known.get(root);
+        if (!known) {
+            const chat = chatId(w.agent, w.id, w.session);
+            known = new Set([...this.tasks, ...this.chats].filter(t => t.root === root && (t.id === w.id || t.id === chat))
+                .flatMap(t => t.files.map(f => f.file)));
+            w.known.set(root, known);
+        }
+        return { agent: w.agent, session: w.session, id: w.id, time: w.time, known };
+    }
+
+    /** "" and "agent:NAME" show the latest chat of every agent or of one, with its reads.
+     * "prompt:" and "prompt:NAME" show their latest prompt. A task or chat ID shows that one. */
+    private choose(tasks: Task[], chats: Task[], selection: string, waiting: Set<string>) {
         // One task can change files in several folders of the workspace.
-        const task = (id: string) => tasks.filter(t => t.id === id);
-        if (tasks.some(t => t.id === selection)) return task(selection);
+        const task = (picked: Task) => tasks.filter(t => t.id === picked.id && t.chat === picked.chat && agentName(t.agent) === agentName(picked.agent));
+        const explicit = tasks.find(t => t.id === selection);
+        if (explicit) return task(explicit);
+        const entire = chats.filter(t => t.id === selection);
+        if (entire.length) return entire;
+        const prompts = selection.startsWith("prompt:");
+        const named = selection.startsWith("agent:") ? selection.slice(6) : prompts ? selection.slice(7) : "";
         // Tasks are ordered by their latest event.
         const latest = new Map<string, Task>();
         for (const t of tasks) if (!latest.has(agentName(t.agent))) latest.set(agentName(t.agent), t);
-        const own = selection.startsWith("agent:") && latest.get(selection.slice(6));
-        if (own) return task(own.id);
-        if (selection.startsWith("agent:") && waiting.has(selection.slice(6))) return [];
+        // A preview with no turn ID must not replace the last prompt in that chat.
+        const prompt = (t: Task) => t.chat && t.id.startsWith("session:")
+            ? tasks.find(p => p.chat === t.chat && !p.id.startsWith("session:")) ?? t : t;
+        // A task without a known chat stands for its own.
+        const scope = (t: Task) => {
+            if (prompts) return task(prompt(t));
+            const chat = t.chat ? chats.filter(c => c.id === t.chat) : [];
+            return chat.length ? chat : task(t);
+        };
+        const own = named && latest.get(named);
+        if (own) return scope(own);
+        if (named && waiting.has(named)) return [];
         const now = tasks[0]?.files[0].time ?? 0;
-        return [...latest.values()].filter(t => now - t.files[0].time < recent).flatMap(t => task(t.id));
+        return [...latest.values()].filter(t => now - t.files[0].time < recent).flatMap(scope);
     }
 
     /** `roots` are the folders of the workspace. Work in the others marks their cards. */
-    report(root: string, selection: string, explorer: MapExplorer | undefined, scene: Scene, offset = 0, roots: Root[] = []) {
+    report(root: string, selection: string, explorer: MapExplorer | undefined, scene: Scene, offset = 0, roots: Root[] = [], limit = 40) {
         const names = new Map(roots.map(r => [r.id, r.name]));
         const ours = (folder: string) => folder === root || names.has(folder);
         const open = [...this.sessions.values()].filter(s => ours(s.root) && Date.now() - s.time < quiet)
             .map(s => ({ agent: agentName(s.agent), time: s.time })).sort((a, b) => b.time - a.time);
         const tasks = this.tasks.filter(t => ours(t.root));
-        const chosen = this.choose(tasks, selection, new Set(open.map(s => s.agent)));
-        const waiting = open.filter(s => !selection || selection === "agent:" + s.agent).map(({ agent, time }) =>
+        const chats = this.chats.filter(t => ours(t.root));
+        const chosen = this.choose(tasks, chats, selection, new Set(open.map(s => s.agent)));
+        const automatic = (agent: string) => ["", "prompt:", "agent:" + agent, "prompt:" + agent].includes(selection);
+        const waiting = open.filter(s => automatic(s.agent)).map(({ agent, time }) =>
             ({ agent, note: agent + " · Session open, no files touched since " +
                 new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) }));
-        const options = tasks.filter((t, i) => tasks.findIndex(o => o.id === t.id) === i).map(t => ({ id: t.id, agent: agentName(t.agent), label: t.agent + " · " +
-            (t.id.startsWith("session:") ? "Session · " : "") + t.files[0].file.split("/").at(-1) + " · " +
-            new Date(t.files[0].time).toLocaleTimeString() }));
+        // Resolve names for display only. Do not copy prompts into either history.
+        const chatOptions = chats.filter((t, i) => chats.findIndex(o => o.id === t.id) === i).map(t => {
+            const agent = agentName(t.agent), session = t.id.slice(t.id.indexOf("/") + 1);
+            const name = this.titles?.chat(agent, session) || session.slice(-8);
+            return { id: t.id, agent, name, label: agent + " · " + name + " · " + new Date(t.files[0].time).toLocaleString() };
+        });
+        const options = tasks.filter((t, i) => tasks.findIndex(o => o.id === t.id) === i).map(t => ({
+            id: t.id, chat: t.chat, agent: agentName(t.agent), title: this.titles?.prompt(t.id),
+            label: t.agent + " · " + (t.id.startsWith("session:") ? "Session · " : "") +
+                t.files[0].file.split("/").at(-1) + " · " + new Date(t.files[0].time).toLocaleTimeString()
+        }));
         const changed = new Set(chosen.flatMap(t => t.files.filter(f => f.write && !undone(f)).map(f => (t.root === root ? "" : t.root + "\n") + f.file)));
         const marks = new Marks(explorer, scene);
         const incoming = new Map<string, { note: string; agents: Set<string> }>();
@@ -123,7 +326,7 @@ export class ImpactLog {
             }
             for (const f of task.files) {
                 if (undone(f)) continue;
-                if (!scene.api) marks.file(f.file, f.write ?? f.op, agent);
+                if (!scene.api) marks.file(f.file, f.write ?? f.op, agent, undefined, lineCount(f));
                 if (!f.write) continue;
                 for (const ref of explorer.relations.incoming(f.file)) {
                     if (changed.has(ref.from)) continue;
@@ -145,17 +348,21 @@ export class ImpactLog {
             }
         }
         const several = new Set(chosen.map(t => t.id)).size > 1;
-        const entries = chosen.flatMap(task => task.files.filter(f => !undone(f)).map(f => ({ ...f, agent: agentName(task.agent),
+        // A chat entry has the chat ID. Prompt and session tasks only name their chat.
+        const whole = new Set(chosen.filter(t => t.id.startsWith("chat:")).map(t => t.id));
+        const entries = chosen.flatMap(task => task.files.filter(f => !undone(f)).map(({ digests: _, ...f }) => ({ ...f, agent: agentName(task.agent),
             root: task.root === root ? undefined : task.root })));
         if (chosen.length > 1) entries.sort((a, b) => b.time - a.time);
         type Row = { file: string; kind: string; note?: string; time?: number; agents: string[]; target?: Location;
-            root?: string; rootName?: string };
+            root?: string; rootName?: string; lines?: [number, number] };
         const rows: Row[] = entries.map(f => {
             const place = f.root ? { root: f.root, rootName: names.get(f.root) ?? path.basename(f.root) } : {};
             const hits = f.root ? undefined : matches.get(f.file);
             const match = hits?.length === 1 ? hits[0] : undefined;
             const since = f.write && (f.op === "read" ? "Read again since" : f.op === "intent" ? "Preparing another edit" : "");
+            const lines = lineCount(f);
             return { file: f.file, kind: f.write ?? f.op, time: f.time, agents: [f.agent], target: match?.at, ...place,
+                ...lines ? { lines } : {},
                 note: [since, hits && "Line match · " + (match?.label ?? hits.length + " endpoints")].filter(Boolean).join(" · ") || undefined };
         });
         const latestTarget = rows[0]?.target;
@@ -169,11 +376,14 @@ export class ImpactLog {
         const breakdown = direct || possible
             ? direct + (direct === 1 ? " endpoint matches" : " endpoints match") + " current lines" +
                 (possible ? " · " + possible + " possible via handler references" : "") : undefined;
-        return { options, selected: several ? undefined : chosen[0]?.id, latest: entries[0], latestTarget, breakdown, counts: [...counts],
-            agents: [...new Set([...tasks.map(t => agentName(t.agent)), ...open.map(s => s.agent)])].sort(), waiting, shown: chosen.map(t => agentName(t.agent)),
+        return { options, chats: chatOptions, selected: several || whole.size ? undefined : chosen[0]?.id,
+            chat: !several && whole.size === 1 ? [...whole][0] : undefined,
+            latest: entries[0], latestTarget, breakdown, counts: [...counts],
+            agents: [...new Set([...tasks.map(t => agentName(t.agent)), ...chatOptions.map(c => c.agent), ...open.map(s => s.agent)])].sort(),
+            waiting, shown: chosen.map(t => agentName(t.agent)),
             marks: marks.list(), outside: marks.outside, total: rows.length, offset,
-            rows: rows.slice(offset, offset + 40), summary: !chosen.length ? waiting.length ? "No files touched yet" : "Waiting for agent activity" :
-                (chosen.some(t => t.truncated) ? "Latest 1,000 files · " : "") + changed.size + " changed · " + incoming.size +
+            rows: rows.slice(offset, offset + limit), summary: !chosen.length ? waiting.length ? "No files touched yet" : "Waiting for agent activity" :
+                (chosen.some(t => t.truncated) ? "File history limited · " : "") + changed.size + " changed · " + incoming.size +
                 " potential dependents" + (candidates ? " · " + candidates + " unverified links excluded" : "") };
     }
 }

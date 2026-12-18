@@ -50,7 +50,7 @@ the repository root and npm commands in `vscode/`.
 | CLI/editor interaction | Run both suites and exercise the changed command with the extension connected to a trusted local workspace. Report which editor and operating system you used for the manual check. |
 | Map extraction and diffs | `cargo test --locked --test map`. The tests create temporary projects. |
 
-For packaging changes, see [Marketplace packages](README.md#marketplace-packages).
+For packaging changes, see [Marketplace packages](docs/development.md#marketplace-packages).
 The Windows x64 VSIX includes the CLI and installer. The universal VSIX
 relies on a separately installed CLI. Running the release workflow manually
 tests and packages both. Pushing a matching version tag starts publication.
