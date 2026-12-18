@@ -52,7 +52,7 @@ test("skip failures, dynamic paths, native previews and quoted commands", () => 
 
 test("one rollout watcher checks the thread, physical workspace owner, hook approval, freshness and duplicates", async t => {
     const Module = require("node:module");
-    const dir = fs.realpathSync(fs.mkdtempSync(path.join(require("node:os").tmpdir(), "owlr-reads-")));
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(require("node:os").tmpdir(), "owlr-reads-")));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const folders = ["client", "server", "outside"].map(n => path.join(dir, n));
     for (const folder of folders) {

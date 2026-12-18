@@ -7,7 +7,7 @@ const { ImpactLog } = require("../out/map-impact");
 const { ImpactRecorder } = require("../out/map-recorder");
 
 function setup(t) {
-    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "owlr-impact-")));
+    const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "owlr-impact-")));
     t.after(() => fs.rmSync(base, { recursive: true, force: true }));
     const roots = ["app", "other"].map(name => path.join(base, name));
     roots.forEach(root => fs.mkdirSync(root));

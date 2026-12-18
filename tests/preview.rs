@@ -204,13 +204,15 @@ fn claude_code_reads_join_the_prompt_being_answered() {
     let exe = env!("CARGO_BIN_EXE_owlr");
     let home = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
-    let nested = root.path().join("src");
+    // The CLI sees the physical working directory, including /private on macOS.
+    let project = root.path().canonicalize().unwrap();
+    let nested = project.join("src");
     fs::create_dir(&nested).unwrap();
     fs::write(nested.join("main.rs"), "fn main() {}\n").unwrap();
     // Claude Code names a project folder after its path.
-    let folder: String = root
-        .path()
+    let folder: String = project
         .to_string_lossy()
+        .trim_start_matches(r"\\?\")
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
@@ -231,7 +233,7 @@ fn claude_code_reads_join_the_prompt_being_answered() {
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .arg("listen")
-        .current_dir(root.path())
+        .current_dir(&project)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
