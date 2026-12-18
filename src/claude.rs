@@ -116,6 +116,18 @@ fn find_session(cwd: &Path, session: &str) -> Option<PathBuf> {
         .find(|dir| dir.with_extension("jsonl").is_file())
 }
 
+/// The prompt that began the current turn of `session`, as its edits report it.
+/// A command can run in a subfolder of the project, or outside it.
+pub(crate) fn current_prompt(cwd: &Path, session: &str) -> Option<String> {
+    if !valid_id(session) {
+        return None;
+    }
+    let project = env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from);
+    let dir = find_session(cwd, session)
+        .or_else(|| find_session(project.as_deref()?, session))?;
+    crate::hook::last_prompt_id(&dir.with_extension("jsonl"))
+}
+
 /// The subagent of `session` that is running a command mentioning every word of `words`.
 pub(crate) fn running_subagent(cwd: &Path, session: &str, words: &[&str]) -> Option<Subagent> {
     if !valid_id(session) || words.is_empty() {

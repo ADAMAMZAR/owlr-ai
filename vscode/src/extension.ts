@@ -1,9 +1,13 @@
 import * as vscode from "vscode";
 import { spawn } from "node:child_process";
 import { realpath, readFile } from "node:fs/promises";
+import { Contents, ImpactLog, Operation, touchedLines } from "./map-impact";
+import { ImpactRecorder, removedFiles, succeeded, taskId } from "./map-recorder";
+import { trackedFiles } from "./map-git";
+import { Removals } from "./map-removals";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
-import { resolveEdits, FileChange, toolChanges } from "./patch";
+import { dispatchSnapshot, FileChange, LineEdit, normalizeFileText, toolChanges } from "./patch";
 import { isInside, futureFile, workspaceFile } from "./workspace";
 import { codexEditKey, Replay } from "./replay";
 import { isCodexSource } from "./codex-replays";
@@ -15,6 +19,7 @@ import { ClaudeTurns } from "./claude-turns";
 import { Live, LiveEdit, LiveEdits } from "./live";
 import { Playback } from "./playback";
 import { followDesktop } from "./desktop";
+import { followDesktopReads, ReadTarget } from "./desktop-reads";
 import { CodexConnection } from "./codex-client";
 import { CodexOrigins } from "./codex-origin";
 import { activeSelection } from "./selection";
@@ -27,14 +32,19 @@ import type { OwlStatus } from "./startup";
 import { registerSendTo } from "./send-to";
 import { owlrRunner, pruneSnapshots, StructureTracker } from "./structure";
 import { MapPanel, MapSource } from "./map-panel";
+import { ProjectScan, runScanCommand } from "./map-scan";
+import { registerMapNavigation } from "./map-sidebar";
+import { matchWorkspace, workspaceId } from "./map-workspace";
 import { MapModel } from "./map-layout";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { resolveCli } from "./cli";
+import { resolveCli, resolveMapCli } from "./cli";
 import { registerCli } from "./cli-setup";
 import { LiveOffer } from "./live-offer";
 import { Controls } from "./controls";
 import { watchVsCodeSetting } from "./watch";
+import { createAttribution } from "./attribution-editor";
+import { resolveReveal } from "./change-attribution";
 
 /** A file preview this old no longer shows what the agent is doing. */
 const STALE_PREVIEW_MS = 3_000;
@@ -79,9 +89,10 @@ function previewMark(accent: string) {
 export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
     extensionPath = context.extensionPath;
     registerSendTo(context);
+    const recordAttribution = createAttribution(context);
     void vscode.commands.executeCommand("setContext", "owlr.active", true);
     const log = vscode.window.createOutputChannel("Owlr AI", { log: true });
-    const editorColumn = (): vscode.ViewColumn | undefined => controls.editorColumn;
+    const editorColumn = (): vscode.ViewColumn | undefined => MapPanel.current?.fileColumn(controls.column) ?? controls.editorColumn;
     const playback = new Playback(log, editorColumn);
     const groups = new Groups(context.workspaceState, editorColumn);
     const mark = vscode.window.createTextEditorDecorationType({
@@ -93,7 +104,9 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         overviewRulerLane: vscode.OverviewRulerLane.Center
     });
     const running = new Map<string, () => void>();
-    const folderMonitors = new Map<string, () => void>();
+    const readTargets = new Map<string, ReadTarget>();
+    let desktopReads: vscode.Disposable | undefined;
+    const folderMonitors = new Map<string, { folder: vscode.WorkspaceFolder; update(): void }>();
     /** Whether this window replays `candidate` through the listener of `root`. */
     async function ownedBy(root: string, candidate: string) {
         return (await workspaceFile(candidate, folderMonitors.keys()))?.root === root;
@@ -108,50 +121,134 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
     let watchGeneration = 0;
     // Structure snapshots per workspace root. `owlr map` runs here, in the
     // extension: its output never enters an agent's context.
-    const structures = new Map<string, { tracker: StructureTracker; dir: string }>();
-    function structureEdit(root: string, group: string, file: string, agent: Agent) {
-        structures.get(root)?.tracker.edit(group, groups.structureBefore(group));
-        MapPanel.current?.activity(root, file, agent);
+    const structures = new Map<string, { tracker: StructureTracker; dir: string; watcher: vscode.FileSystemWatcher }>();
+    const impacts = new ImpactLog(context.workspaceState.get("owlr.impact.v1", []), context.workspaceState.get("owlr.impact.chats.v1", []), {
+        prompt: id => groups.promptTitle(id),
+        chat(agent, session) {
+            const provider = Object.keys(names).find(key => names[key] === agent) ?? agent;
+            return validProvider(provider) ? tracker.entry(provider, session)?.title : undefined;
+        }
+    });
+    let impactTimer: ReturnType<typeof setTimeout> | undefined;
+    function saveImpacts() {
+        clearTimeout(impactTimer);
+        impactTimer = undefined;
+        return Promise.all([context.workspaceState.update("owlr.impact.v1", impacts.snapshot()),
+            context.workspaceState.update("owlr.impact.chats.v1", impacts.chatSnapshot())]);
+    }
+    context.subscriptions.push({ dispose: () => { if (impactTimer) void saveImpacts(); } });
+    function touch(root: string, group: string, file: string, agent: string, operation: Operation, edits?: LineEdit[], contents?: Contents,
+        session?: string, deletedAt?: number) {
+        if (!vscode.workspace.isTrusted || !impacts.record(root, group, agent, file, operation, deletedAt ?? Date.now(),
+            edits, contents, session, deletedAt !== undefined)) return;
+        impactTimer ??= setTimeout(saveImpacts, 500);
+        MapPanel.current?.activity(root, file, agent, edits && touchedLines(edits), operation === "read" ? "read" : "edit");
+    }
+    const recorder = new ImpactRecorder(() => folderMonitors.keys(), impacts, touch);
+    const removals = new Removals(impacts, trackedFiles,
+        (root, task, file, agent, session, time) => touch(root, task, file, agent, "removed", undefined, undefined, session, time));
+    context.subscriptions.push(removals);
+    function structureEdit(root: string, group: string, file: string) {
+        structures.get(root)?.tracker.edit(group, groups.structureBefore(group, root), file);
     }
     const snapshotCache = new RecentCache<MapModel>(32, 16 << 20);
+    // A displayed model can outlive the bounded cache. Reuse it by snapshot
+    // identity instead of parsing a large snapshot on every activity event.
+    const snapshotKeys = new WeakMap<MapModel, string>();
+    // The sidebar and editor can request the same large scan during activation.
+    const loading = new Map<string, Promise<MapModel | undefined>>();
+    function sharedModel(key: string, load: () => Promise<MapModel | undefined>) {
+        const pending = loading.get(key);
+        if (pending) return pending;
+        const request = load().finally(() => { if (loading.get(key) === request) loading.delete(key); });
+        loading.set(key, request);
+        return request;
+    }
     function snapshotDir(root: string) {
         const storage = context.storageUri?.fsPath;
         return storage && path.join(storage, "structure", createHash("sha256").update(root).digest("hex").slice(0, 16));
     }
-    async function readSnapshot(dir: string, id: string) {
-        const cached = snapshotCache.get(id);
+    async function readSnapshot(dir: string, id: string, displayed?: MapModel) {
+        if (!/^[a-f0-9]{32}$/.test(id)) return;
+        const key = path.join(dir, id + ".json");
+        if (displayed && snapshotKeys.get(displayed) === key) return displayed;
+        const cached = snapshotCache.get(key);
         if (cached) return cached;
-        const text = await readFile(path.join(dir, id + ".json"), "utf8");
-        const model = JSON.parse(text) as MapModel;
-        snapshotCache.set(id, model, Buffer.byteLength(text));
-        return model;
+        return sharedModel(key, async () => {
+            const text = await readFile(key, "utf8");
+            const model = JSON.parse(text) as MapModel;
+            snapshotKeys.set(model, key);
+            snapshotCache.set(key, model, Buffer.byteLength(text));
+            return model;
+        });
     }
+    const mapExecutable = () => resolveMapCli(extensionPath, context.extensionMode === vscode.ExtensionMode.Development);
+    const scans = new ProjectScan(() => mapSource.roots(),
+        (root, args, report) => runScanCommand(mapExecutable(), root, args, report), async (root, assisted) => {
+            if (disposed || !vscode.workspace.isTrusted) return;
+            const tracker = structures.get(root)?.tracker;
+            if (tracker) {
+                if (assisted) tracker.changed();
+                await tracker.flush();
+            } else {
+                const folder = folderMonitors.get(root)?.folder;
+                if (folder) await startStructure(root, folder.uri);
+            }
+            if (disposed || !mapSource.roots().some(r => r.id === root)) return;
+            const active = structures.get(root);
+            const id = await active?.tracker.start();
+            const model = active ? id && await readSnapshot(active.dir, id) : await mapSource.current(root);
+            if (!model) throw Error("No fresh snapshot for " + (mapSource.roots().find(r => r.id === root)?.name ?? "this folder")
+                + ". Check the Owlr output and run a Normal Scan.");
+            if (disposed || !mapSource.roots().some(r => r.id === root)) return;
+            invalidateNavigation(root);
+            MapPanel.current?.scanned(root, model);
+        }, () => MapPanel.show(context.extensionUri, mapSource).scanUI,
+        async selected => { await MapPanel.current?.visit(selected.length > 1 ? workspaceId : selected[0].id); });
     const mapSource: MapSource = {
+        preferences: context.workspaceState,
+        impacts,
+        status: root => scans.status(root),
+        scan: (root, mode) => scans.choose(root, mode),
+        workspace: models => matchWorkspace(mapExecutable(), models),
         roots() {
-            const roots = [...structures.keys()];
-            const folders = (vscode.workspace.workspaceFolders ?? []).filter(f => f.uri.scheme === "file").map(f => f.uri.fsPath);
-            return (roots.length ? roots : folders).map(id => ({ id, name: path.basename(id) }));
+            if (!vscode.workspace.isTrusted) return [];
+            const folders = (vscode.workspace.workspaceFolders ?? []).filter(f => f.uri.scheme === "file");
+            const physical = new Map([...folderMonitors].map(([root, m]) => [m.folder.uri.toString(), root]));
+            return folders.map(folder => ({
+                id: physical.get(folder.uri.toString()) ?? folder.uri.fsPath,
+                name: folders.some(other => other !== folder && other.name === folder.name) ? folder.uri.fsPath : folder.name
+            }));
         },
-        async current(root) {
+        async current(root, displayed, passive) {
+            if (await scans.status(root) !== "ready") return;
             const entry = structures.get(root);
             if (entry) {
                 const id = entry.tracker.latestId ?? await entry.tracker.start();
-                return id ? readSnapshot(entry.dir, id).catch(() => undefined) : undefined;
+                return id ? readSnapshot(entry.dir, id, displayed).catch(() => undefined) : undefined;
             }
-            // Snapshots are off for this folder: map it once, without storing anything.
-            return new Promise(resolve => execFile(owlrExecutable(), ["map", root], { windowsHide: true, timeout: 60_000, maxBuffer: 64 << 20 },
-                (error, stdout) => resolve(error ? undefined : JSON.parse(stdout) as MapModel)));
+            // With tracking off, reuse this panel's manual scan until the user refreshes.
+            // Opening one folder must not initiate manual scans in other
+            // folders. A full workspace visit can populate these snapshots.
+            if (displayed || passive) return displayed;
+            return sharedModel("manual:" + root, () => new Promise(resolve => execFile(mapExecutable(), ["map", root],
+                { windowsHide: true, timeout: 120_000, maxBuffer: 64 << 20 },
+                (error, stdout, stderr) => {
+                    if (stderr) log.warn(stderr.trim());
+                    if (error) return resolve(undefined);
+                    try { resolve(JSON.parse(stdout) as MapModel); }
+                    catch { log.warn("Invalid map snapshot"); resolve(undefined); }
+                })));
         },
         async snapshot(root, id) {
-            for (const candidate of new Set([root, ...folderMonitors.keys()])) {
-                const dir = snapshotDir(candidate);
-                if (!dir) continue;
-                const model = await readSnapshot(dir, id).catch(() => undefined);
-                if (model) return model;
-            }
+            const dir = snapshotDir(root);
+            return dir ? readSnapshot(dir, id).catch(() => undefined) : undefined;
         },
-        groups: () => groups.withStructure(),
-        async refresh(root) { await structures.get(root)?.tracker.flush(); }
+        groups: root => groups.withStructure(root),
+        matchedCommit: id => groups.matchedCommit(id),
+        async refresh(root) {
+            if (await scans.status(root) === "ready") await structures.get(root)?.tracker.flush();
+        }
     };
     const ready = new Set<string>();
     const starting = new Set(vscode.workspace.workspaceFolders?.filter(f => f.uri.scheme === "file").map(f => f.uri.toString()));
@@ -277,12 +374,16 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             return;
         }
         const ended = () => !!item && endedDrafts.get(thread + "/" + item);
-        if (!playback.auto || !origin.session || !thread || typeof thread !== "string" || typeof diff !== "string"
+        if (!origin.session || !thread || typeof thread !== "string" || typeof diff !== "string"
             || typeof added !== "boolean" || typeof event.path !== "string" || !path.isAbsolute(event.path)) return;
         const received = generation;
         const target = await futureFile(event.path, folderMonitors.keys());
         if (target?.root !== root) return;
         const { file } = target, uri = vscode.Uri.file(file);
+        if (!stopped() && !disposed && !ended()) {
+            recorder.intent(root, origin, thread + "/" + (item ?? event.turn_id ?? ""),
+                event.turn_id ? thread + "/" + event.turn_id : "session:codex/" + thread, file, "Codex");
+        }
         const dirty = () => vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.uri.toString() === uri.toString());
         const allowed = () => received === generation && !disposed && !stopped() && playback.auto
             && Date.now() - lastTyped > 1200 && !dirty() && !ended();
@@ -369,8 +470,12 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             const normal = (text: string) => text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
             const current = lives.text(writer) ?? normal(await readFile(target.file, "utf8").catch(() => ""));
             const edit = LiveEdit.create(current, typeof event.old === "string" ? normal(event.old) : undefined);
-            if (edit && !stopped()) lives.start(id, { ...writer, root, edit, followed: () => tracker.accept(origin),
-                show: () => showLive(lives.get(id), origin, stopped) });
+            if (edit && !stopped()) {
+                recorder.intent(root, origin, id, event.turn_id ? session + "/" + event.turn_id : "session:" + agent + "/" + session,
+                    target.file, providerName(agent));
+                lives.start(id, { ...writer, root, edit, followed: () => tracker.accept(origin),
+                    show: () => showLive(lives.get(id), origin, stopped) });
+            }
         }
         const live = lives.get(id);
         if (!live) return;
@@ -422,6 +527,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
 
     async function receiveHook(root: string, event: ReturnType<typeof JSON.parse>, origin: Origin,
         receipt: Receipt, live?: Live) {
+        const group = taskId(event, origin);
         if (event.version === 1 && event.kind === "preview" && typeof event.path === "string"
             && path.isAbsolute(event.path) && (event.reason === "read" || event.reason === "beforeEdit")) {
             void queue.append(() => showPreview(event, receipt));
@@ -429,29 +535,22 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         }
         if (!origin.agent || !origin.session) return;
         const source = providerName(origin.agent);
-        if (event.kind === "snapshotEdit"
-            && typeof event.path === "string" && path.isAbsolute(event.path)
-            && typeof event.before === "string" && typeof event.text === "string") {
-            await reveal(receipt, root, [{
-                path: event.path, hunks: [], added: false,
-                expectedText: event.text.replace(/^\uFEFF/, ""), before: event.before.replace(/^\uFEFF/, "")
-            }], source, origin, origin.agent + "/" + origin.session);
-            return;
-        }
-        if (event.version !== 1 || event.phase !== "finished" || event.error || event.output?.success === false
-            || typeof event.cwd !== "string") return;
+        if (await dispatchSnapshot(event, change =>
+            reveal(receipt, root, [change], source, origin, origin.agent + "/" + origin.session))) return;
+        if (event.version !== 1 || !succeeded(event)) return;
         const cwd = await realpath(event.cwd);
         // The session may have started in another project. Each listener that
         // receives the event replays only the files its own folder owns.
         const changes: FileChange[] = [];
+        for (const file of await removedFiles(root, cwd, event, folderMonitors.keys())) {
+            if (!receipt.canReveal()) break;
+            groups.record(group, undefined, source, { uri: vscode.Uri.file(file).toString(), line: 0 });
+            structureEdit(root, group, file);
+        }
         for (const change of toolChanges(event.tool, event.input, event.output)) {
             if (await ownedBy(root, path.resolve(cwd, change.path))) changes.push(change);
         }
         if (!changes.length) return;
-        let session = origin.agent + "/" + origin.session;
-        if (origin.agent === "codex") session = event.agent_id || event.session_id;
-        if (origin.agent === "claude-code") session = event.session_id;
-        const group = session + "/" + (event.turn_id || event.tool_use_id);
         await reveal(receipt, cwd, changes, source, origin, group, event.tool_use_id, undefined, live);
     }
 
@@ -522,7 +621,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             const { doc, root } = target;
             const file = doc.uri.fsPath;
             // An open editor may still contain the pre-patch buffer when the hook fires.
-            const disk = (await readFile(file, "utf8")).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+            const disk = normalizeFileText(await readFile(file, "utf8"));
             let synced = false;
             for (let attempt = 0; attempt < 16; attempt++) {
                 if (doc.getText().replace(/\r\n/g, "\n") === disk) { synced = true; break; }
@@ -530,13 +629,11 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 await new Promise(resolve => setTimeout(resolve, 50));
             }
             if (!synced || doc.isDirty || !canReveal()) continue;
-            if (change.expectedText !== undefined && change.expectedText !== disk) continue;
-            if (change.before !== undefined && change.before.replace(/\r\n/g, "\n") === disk) continue;
+            const resolved = resolveReveal(change, disk, source);
+            if (!resolved) continue;
             const version = doc.version;
             const valid = () => canReveal() && folderMonitors.has(root) && !doc.isClosed && !doc.isDirty && doc.version === version;
-            const { ranges: lines, edits, complete } = resolveEdits(change, disk);
-            if (change.structured && (!complete || !lines.length)) continue;
-            if (source === "Codex Desktop" && !lines.length) continue;
+            const { ranges: lines, edits, complete, attribute } = resolved;
             const report = isCodexSource(source) ? {
                 source, group, id: itemId, effect: codexEditKey(disk, edits, change.added, complete)
             } : undefined;
@@ -575,7 +672,11 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 const entry = prepared ?? await capture();
                 if (!valid()) return;
                 groups.record(group, title, source, entry);
-                structureEdit(root, group, file, source);
+                attribute((written, before) => recordAttribution(doc, written, {
+                    agent: source, title: title || tracker.entry(origin.agent!, origin.session!, origin.subagent)?.title
+                        || "Changes to " + path.basename(file), time: receivedAt
+                }, before));
+                structureEdit(root, group, file);
                 clearPreview();
                 // The response changed this file again: the frame already shows it.
                 if (live?.shown && lives.continues(live)) { held.add(live.file); return entry; }
@@ -633,16 +734,15 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 }
             }
         })().catch(error => log.warn(String(error)));
-        const startDesktop = () => followDesktop(folder, root, client, () => !disposed && !stopped && watchEnabled && tracker.target !== "off", async (thread, file, group, title) => {
+        // Live Impact records these edits even when nothing is followed.
+        const startDesktop = () => followDesktop(folder, root, client, () => !disposed && !stopped && watchEnabled, async (thread, file, group, title) => {
             if (!ready.has(key)) return false;
             const selected = await new Promise<boolean>(resolve => execFile(exe, ["_desktop-edit", ide, file, group, title ?? ""],
                 { cwd: root, windowsHide: true }, (error, stdout) => resolve(error ? ide === "vscode" : stdout.trim() === "selected")));
             if (!selected || stopped || disposed || !watchEnabled) return false;
             const origin = origins.fromThread(thread);
             observe(origin, { kind: origin.kind, title: origin.title, file });
-            const accepted = tracker.accept(origin);
-            if (!accepted) updateStatus();
-            return accepted;
+            return true;
         }, (change, thread, group, itemId, title) => {
             const origin = origins.fromThread(thread);
             enqueue(origin, () => stopped, turns.get(group),
@@ -653,25 +753,45 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                     // Its edits, not its working directory, tie a child to this folder.
                     const child = origins.childThread(t.subagent);
                     return child ? [child] : [];
-                })));
+                })), (change, thread, group) => void recorder.change(root, root, change, "Codex Desktop", origins.fromThread(thread), group)
+                    .catch(error => log.warn(String(error))));
         let desktop: vscode.Disposable | undefined;
+        let deletions: vscode.FileSystemWatcher | undefined;
         function stopMonitor() {
+            readTargets.delete(root);
+            if (!readTargets.size) { desktopReads?.dispose(); desktopReads = undefined; }
             for (const [file, entry] of drafts) if (entry.root === root) removeDraft(file);
             dropLives(live => live.root === root);
             desktop?.dispose();
             desktop = undefined;
-            structures.get(root)?.tracker.dispose();
-            structures.delete(root);
+            deletions?.dispose();
+            deletions = undefined;
+            stopStructure(root);
         }
         function updateMonitor() {
             if (!watchEnabled) stopMonitor();
             else if (!desktop && !stopped) {
                 desktop = startDesktop();
-                startStructure(root, exe);
+                // Shell commands delete files without a hook event. Live Impact credits the agent at work.
+                deletions = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "**/*"), true, true, false);
+                deletions.onDidDelete(uri => { if (vscode.workspace.isTrusted) removals.deleted(root, uri.fsPath); });
+                readTargets.set(root, (thread, turn, { file, lines }) => {
+                    if (!ready.has(key) || stopped || disposed || !watchEnabled) return;
+                    const origin = origins.fromThread(thread);
+                    observe(origin, { kind: origin.kind, title: origin.title, file });
+                    if (origin.session) impacts.close(root, origin.session);
+                    touch(root, thread.id + "/" + turn, file, "Codex Desktop", "read", undefined, undefined, origin.session);
+                    enqueue(origin, () => stopped, undefined, async receipt => {
+                        void queue.append(() => showPreview({ reason: "read", path: file, lines }, receipt));
+                    });
+                });
+                desktopReads ??= followDesktopReads(readTargets, message => log.warn(message));
+                void startStructure(root, folder.uri);
             }
         }
-        folderMonitors.set(root, updateMonitor);
+        folderMonitors.set(root, { folder, update: updateMonitor });
         updateMonitor();
+        void MapPanel.current?.update();
         running.set(key, () => {
             stopped = true;
             folderMonitors.delete(root);
@@ -733,6 +853,13 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                     dropLives(live => live.session === origin.session && (event.phase === "sessionEnd"
                         || (event.phase === "subagentStop" ? live.subagent === origin.subagent
                             : event.phase !== "subagentStart" && !live.subagent)));
+                    // A finished answer deletes nothing more.
+                    if (!origin.subagent && ["turnEnd", "sessionEnd"].includes(event.phase)) impacts.rest(origin.session);
+                    // Until it touches a file, an open session is all there is to show.
+                    if (!origin.subagent && (event.phase === "sessionStart" ? impacts.open(root, providerName(agent), origin.session)
+                        : ["turnEnd", "sessionEnd"].includes(event.phase) && impacts.close(root, origin.session))) {
+                        MapPanel.current?.impactChanged(root);
+                    }
                     if (event.phase === "turnEnd") { tracker.endTurn(agent, origin.session); return; }
                     if (event.phase === "sessionEnd") { tracker.endSession(agent, origin.session); saveActivity(); }
                     else observe(origin, { ...details, title: details.title ?? text(event.session_title),
@@ -753,13 +880,14 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 if (agent === "codex" && event.action === "edit" && (event.error || event.output?.success === false)) {
                     endDrafts(draft => draft.matches(origin.subagent ?? origin.session ?? "", event.turn_id, event.tool_use_id));
                 }
+                if (agent === "codex" && origin.subagent) event.agent_id = origin.subagent;
+                const read = event.tool === "Read" && succeeded(event) && typeof event.input?.file_path === "string" && !!details.file;
+                const preview = read && await ownedBy(root, details.file!);
+                const asRead = { ...event, kind: "preview", reason: "read", path: details.file, lines: null };
+                const activity = preview ? asRead : event;
+                await recorder.event(root, read ? asRead : event, origin, turns).catch(error => log.warn(String(error)));
                 const live = event.action === "edit" ? lives.confirm(String(event.tool_use_id)) : undefined;
                 if (received === generation) {
-                    if (agent === "codex" && origin.subagent) event.agent_id = origin.subagent;
-                    const preview = event.tool === "Read" && event.phase === "finished" && !event.error
-                        && event.output?.success !== false && typeof event.cwd === "string"
-                        && typeof event.input?.file_path === "string" && !!details.file && await ownedBy(root, details.file);
-                    const activity = preview ? { version: 1, kind: "preview", reason: "read", path: details.file, lines: null } : event;
                     const turn = agent === "codex" && event.turn_id ? turns.get((event.agent_id || event.session_id) + "/" + event.turn_id)
                         : agent === "claude-code" && event.action === "edit" ? claudeTurns.edit(event.transcript_path) : undefined;
                     enqueue(origin, () => stopped, turn, receipt => receiveHook(root, activity, origin, receipt, live));
@@ -783,17 +911,36 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             if (!disposed) updateStatus();
         });
     }
-    function startStructure(root: string, exe: string) {
+    function stopStructure(root: string) {
+        structures.get(root)?.tracker.dispose();
+        structures.get(root)?.watcher.dispose();
+        structures.delete(root);
+    }
+    async function startStructure(root: string, folder: vscode.Uri) {
         const dir = snapshotDir(root);
-        if (!dir || structures.has(root) || !vscode.workspace.getConfiguration("owlr").get("structureSnapshots", true)) return;
-        const tracker = new StructureTracker(owlrRunner(exe, root, dir), (group, change) => {
-            groups.setStructure(group, change);
-            const keep = groups.snapshots();
+        const enabled = () => !disposed && watchEnabled && !structures.has(root)
+            && vscode.workspace.getConfiguration("owlr", folder).get("structureSnapshots", true);
+        if (!dir || !enabled() || await scans.status(root) !== "ready" || !enabled()
+            || folderMonitors.get(root)?.folder.uri.toString() !== folder.toString()) return;
+        const runner = owlrRunner(mapExecutable(), root, dir, undefined, message => log.warn(message));
+        const tracker = new StructureTracker(runner, (group, change) => {
+            groups.setStructure(group, change, root);
+            const keep = groups.snapshots(root);
             if (tracker.latestId) keep.add(tracker.latestId);
             void pruneSnapshots(dir, keep);
         }, message => log.warn(message));
-        tracker.onSnapshot = () => void MapPanel.current?.update();
-        structures.set(root, { tracker, dir });
+        let lastSnapshot: string | undefined;
+        tracker.onSnapshot = id => {
+            if (id === lastSnapshot) return;
+            lastSnapshot = id;
+            invalidateNavigation(root);
+            if (!scans.isSaving(root)) void MapPanel.current?.invalidate(root);
+        };
+        const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "**/*"));
+        watcher.onDidChange(uri => tracker.changed(uri.fsPath));
+        watcher.onDidCreate(() => tracker.changed());
+        watcher.onDidDelete(() => tracker.changed());
+        structures.set(root, { tracker, dir, watcher });
         void tracker.start();
     }
     function startFolder(folder: vscode.WorkspaceFolder) {
@@ -831,10 +978,29 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         if (target === undefined) writes.push(context.workspaceState.update("follow", undefined));
         await Promise.all(writes);
     }
+    const invalidateNavigation = registerMapNavigation(context, mapSource);
+    const configs = vscode.workspace.createFileSystemWatcher("**/.owlr/project.json");
+    const configurationChanged = async (uri: vscode.Uri) => {
+        const folder = vscode.workspace.getWorkspaceFolder(uri);
+        if (!folder || uri.scheme !== "file" || path.relative(folder.uri.fsPath, uri.fsPath) !== path.join(".owlr", "project.json")) return;
+        const root = [...folderMonitors].find(([, m]) => m.folder.uri.toString() === folder.uri.toString())?.[0] ?? folder.uri.fsPath;
+        scans.invalidate(root);
+        loading.delete("manual:" + root);
+        if (scans.deferChange(root, () => void configurationChanged(uri))) return;
+        const status = await scans.status(root);
+        if (disposed) return;
+        if (status !== "ready") stopStructure(root);
+        else if (structures.has(root)) structures.get(root)!.tracker.userSave(uri.fsPath);
+        else await startStructure(root, folder.uri);
+        invalidateNavigation(root);
+        await MapPanel.current?.invalidate(root);
+    };
+    context.subscriptions.push(configs, configs.onDidCreate(configurationChanged), configs.onDidChange(configurationChanged),
+        configs.onDidDelete(configurationChanged), vscode.commands.registerCommand("owlr.scanProject", () => scans.choose()));
     context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(doc => {
         if (doc.uri.scheme !== "file") return;
-        for (const [root, { tracker }] of structures) if (isInside(root, doc.uri.fsPath)) tracker.userSave();
-    }), { dispose: () => structures.forEach(({ tracker }) => tracker.dispose()) },
+        for (const [root, { tracker }] of structures) if (isInside(root, doc.uri.fsPath)) tracker.userSave(doc.uri.fsPath);
+    }), { dispose: () => structures.forEach(({ tracker, watcher }) => { watcher.dispose(); tracker.dispose(); }) },
     vscode.commands.registerCommand("owlr.showMap", () => MapPanel.show(context.extensionUri, mapSource)),
     groups.onDidChangeTreeData(() => void MapPanel.current?.update()),
     { dispose: () => MapPanel.current?.dispose() });
@@ -846,6 +1012,13 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         }),
         vscode.commands.registerCommand("owlr.toggleFollow", () => setFollow(tracker.target === "off" ? lastOn : "off")),
         vscode.workspace.onDidChangeConfiguration(event => {
+            if (event.affectsConfiguration("owlr.structureSnapshots")) {
+                for (const [root, { folder }] of folderMonitors) {
+                    if (vscode.workspace.getConfiguration("owlr", folder.uri).get("structureSnapshots", true)) {
+                        void startStructure(root, folder.uri);
+                    } else stopStructure(root);
+                }
+            }
             if (event.affectsConfiguration("owlr.charactersPerSecond")) {
                 if (!playback.auto) {
                     for (const file of drafts.keys()) removeDraft(file);
@@ -863,9 +1036,14 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         vscode.workspace.onDidChangeWorkspaceFolders(e => {
             e.removed.forEach(folder => {
                 starting.delete(folder.uri.toString());
+                scans.invalidate(folder.uri.fsPath);
+                for (const [root, monitor] of folderMonitors) {
+                    if (monitor.folder.uri.toString() === folder.uri.toString()) scans.invalidate(root);
+                }
                 running.get(folder.uri.toString())?.();
             });
             e.added.forEach(startFolder);
+            void MapPanel.current?.update();
             updateStatus();
         }),
         { dispose() {
@@ -884,7 +1062,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             // Pieces that arrive from now on are ignored.
             dropLives(() => true);
         }
-        for (const update of folderMonitors.values()) update();
+        for (const monitor of folderMonitors.values()) monitor.update();
         updateStatus();
     });
     context.subscriptions.push(editorWatch);

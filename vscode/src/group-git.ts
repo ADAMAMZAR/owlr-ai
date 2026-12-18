@@ -7,7 +7,8 @@ const execute = promisify(execFile);
 export interface Snapshot { repo: string; name: string; base: string; digest: string }
 
 async function git(cwd: string, ...args: string[]) {
-    const result = await execute("git", ["--literal-pathspecs", "-C", cwd, ...args], {
+    const result = await execute("git", ["--no-optional-locks", "--literal-pathspecs", "-C", cwd, ...args], {
+        env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
         windowsHide: true, timeout: 5000, maxBuffer: 8 * 1024 * 1024, encoding: "utf8"
     });
     return result.stdout;

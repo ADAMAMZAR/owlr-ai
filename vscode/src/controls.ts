@@ -376,12 +376,18 @@ export class Controls {
         else this.show();
     }
 
+    /** The editor group of the controls. */
+    get column(): vscode.ViewColumn | undefined {
+        const { activeTabGroup } = vscode.window.tabGroups;
+        return this.view?.viewColumn ?? (this.view?.active ? activeTabGroup.viewColumn : undefined);
+    }
+
     // preserveFocus alone still opens the document in the focused webview's group.
     // Resolve the group at each reveal because VS Code renumbers columns on moves.
     get editorColumn(): vscode.ViewColumn | undefined {
         if (!this.view) return;
         const { activeTabGroup, all } = vscode.window.tabGroups;
-        const panel = this.view.viewColumn ?? (this.view.active ? activeTabGroup.viewColumn : undefined);
+        const panel = this.column;
         if (activeTabGroup.viewColumn !== panel) return activeTabGroup.viewColumn;
         const others = all.filter(group => group.viewColumn !== panel);
         return (others.find(group => group === this.sourceGroup) ?? others[0])?.viewColumn

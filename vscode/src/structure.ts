@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { MapSession } from "./map-session";
 import { mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
 import * as path from "node:path";
 import { promisify } from "node:util";
@@ -21,7 +22,8 @@ export interface StructureChange {
 
 /** Takes and compares structure snapshots, identified by the hash of their contents. */
 export interface MapRunner {
-    snapshot(): Promise<string>;
+    snapshot(files?: readonly string[]): Promise<string>;
+    dispose?(): void;
     diff(before: string, after: string): Promise<{ summary: string; lines: string[] }>;
 }
 
@@ -43,6 +45,7 @@ export class StructureTracker {
     private latest?: Promise<string | undefined>;
     private readonly pending = new Map<string, Promise<string | undefined>>();
     private readonly parallel = new Set<string>();
+    private dirty?: Set<string>;
     private timer: unknown;
     private chain: Promise<void> = Promise.resolve();
     private disabled = false;
@@ -59,15 +62,15 @@ export class StructureTracker {
         private readonly timers: Timers = realTimers
     ) {}
 
-    /** Takes the snapshot the first group will be compared with. */
+    /** Opening the panel during startup shares the folder's initial scan. */
     start() {
-        this.latest = this.take();
-        return this.latest;
+        return this.latest ??= this.take();
     }
 
     /** An agent edit was recorded in `group`; `before` is the group's existing baseline, if any. */
-    edit(group: string, before?: string) {
+    edit(group: string, before?: string, file?: string) {
         if (this.disabled || this.disposed) return;
+        this.changed(file);
         if (!this.pending.has(group)) {
             this.pending.set(group, before ? Promise.resolve(before) : (this.latest ?? this.start()));
         }
@@ -76,20 +79,28 @@ export class StructureTracker {
     }
 
     /** The user saved a file: refresh the baseline unless a group is waiting for its snapshot. */
-    userSave() {
+    userSave(file?: string) {
+        this.changed(file);
         if (this.disabled || this.disposed || this.pending.size) return;
         this.arm();
     }
 
+    /** File watchers invalidate cached inputs but do not schedule scans.
+     * An unknown path or a structural event requires full discovery. */
+    changed(file?: string) {
+        if (!file || (this.dirty?.size ?? 0) >= 256) this.dirty = undefined;
+        else this.dirty?.add(file);
+    }
+
     /** Snapshots now instead of waiting for the quiet period. */
-    flush() {
+    flush(automatic = false) {
         this.timers.clear(this.timer);
         this.timer = undefined;
         const groups = new Map(this.pending);
         const parallel = new Set(this.parallel);
         this.pending.clear();
         this.parallel.clear();
-        const after = this.take();
+        const after = this.take(automatic);
         this.latest = after;
         const done = this.chain.then(async () => {
             const id = await after;
@@ -107,6 +118,7 @@ export class StructureTracker {
                         if (!this.disposed) this.onChange(group, { before: base, after: id, summary, lines, parallel: shared });
                     } catch (error) {
                         this.log("owlr map diff: " + String(error));
+                        if (!this.disposed) this.onChange(group, { before: base, after: id, parallel: shared, error: "The snapshots could not be compared." });
                     }
                 }
             }
@@ -118,26 +130,31 @@ export class StructureTracker {
     dispose() {
         this.disposed = true;
         this.timers.clear(this.timer);
+        this.runner.dispose?.();
     }
 
     private arm() {
         this.timers.clear(this.timer);
-        this.timer = this.timers.set(() => { this.timer = undefined; void this.flush(); }, this.quietMs);
+        this.timer = this.timers.set(() => { this.timer = undefined; void this.flush(true); }, this.quietMs);
     }
 
     /** Queues one snapshot after the ones already running. */
-    private take(): Promise<string | undefined> {
+    private take(automatic = false): Promise<string | undefined> {
+        const files = automatic && this.dirty?.size ? [...this.dirty] : undefined;
+        this.dirty = new Set();
         const result = this.chain.then(async () => {
             if (this.disabled || this.disposed) return undefined;
             try {
-                const id = await this.runner.snapshot();
+                const id = await this.runner.snapshot(files);
                 this.latestId = id;
                 this.onSnapshot?.(id);
                 return id;
             } catch (error) {
-                // An owlr build without `map`, or a folder it cannot read: stop trying.
-                this.disabled = true;
-                this.log("Structure snapshots disabled: " + String(error));
+                // Retry a transient read/timeout on the next batch, never in a loop.
+                const failure = error as NodeJS.ErrnoException;
+                this.disabled = (failure?.code === "ENOENT" && !!failure.syscall?.startsWith("spawn"))
+                    || /unknown (?:sub)?command[ :]+`?['"]?map\b/i.test(String(error));
+                this.log((this.disabled ? "Structure snapshots disabled: " : "Structure snapshot failed: ") + String(error));
                 return undefined;
             }
         });
@@ -147,15 +164,20 @@ export class StructureTracker {
 }
 
 /** Runs `owlr map` for `root` and keeps snapshots in `dir`, named by content hash. */
-export function owlrRunner(exe: string, root: string, dir: string, timeoutMs = 60_000): MapRunner {
+export function owlrRunner(exe: string, root: string, dir: string, timeoutMs = 60_000, warn?: (message: string) => void): MapRunner {
     const options = { windowsHide: true, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" as const };
     const file = (id: string) => path.join(dir, id + ".json");
+    const temporary = path.join(dir, "." + randomUUID() + ".tmp");
+    const session = new MapSession(exe, root, temporary, timeoutMs, warn);
     return {
-        async snapshot() {
+        dispose: () => session.dispose(),
+        async snapshot(files) {
             await mkdir(dir, { recursive: true });
-            const temporary = path.join(dir, `.${process.pid}-${Date.now()}.tmp`);
             try {
-                await execute(exe, ["map", root, "--out", temporary], options);
+                if (!await session.snapshot(files)) {
+                    const { stderr } = await execute(exe, ["map", root, "--out", temporary], options);
+                    if (stderr.trim()) warn?.(stderr.trim());
+                }
                 const id = createHash("sha256").update(await readFile(temporary)).digest("hex").slice(0, 32);
                 await rename(temporary, file(id));
                 return id;

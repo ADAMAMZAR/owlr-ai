@@ -129,8 +129,13 @@ fn claude_edits_are_grouped_by_the_prompt_in_the_transcript() {
         deliver(&listener, "claude-code", &edit("Edit", &transcript))["turn_id"],
         "second-prompt"
     );
+    // Reads join the prompt too. Other tools are not tied to one.
     assert_eq!(
-        deliver(&listener, "claude-code", &edit("Read", &transcript)).get("turn_id"),
+        deliver(&listener, "claude-code", &edit("Read", &transcript))["turn_id"],
+        "second-prompt"
+    );
+    assert_eq!(
+        deliver(&listener, "claude-code", &edit("Bash", &transcript)).get("turn_id"),
         None
     );
 

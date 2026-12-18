@@ -8,7 +8,7 @@
 /docs/local/
 /.claude/
 /.codex/
-/.owlr/
+/.owlr/codebase-memory.json
 /.vscode/
 /.codegraph/
 .env

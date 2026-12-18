@@ -7,47 +7,32 @@ use std::{
     path::Path,
 };
 
-/// Folders that never hold project source.
-const SKIP_DIRS: &[&str] = &[
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-    "out",
-    "coverage",
-    "vendor",
-    "__pycache__",
-    "venv",
-];
+/// Files that make their folder a package.
+const MANIFESTS: &[&str] = &["package.json", "Cargo.toml", "pubspec.yaml", "pyproject.toml", "go.mod", "pom.xml"];
 const CODE_EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
-const MAX_TEXT: u64 = 1 << 20;
-
-/// Packages whose import means "this module talks to the database".
-pub const DATABASE_CLIENTS: &[&str] = &[
-    "@prisma/client",
-    "typeorm",
-    "drizzle-orm",
-    "mongoose",
-    "mongodb",
-    "sequelize",
-    "knex",
-    "pg",
-    "mysql2",
-    "better-sqlite3",
-    "@mikro-orm/core",
-];
+pub(super) const MAX_TEXT: u64 = 1 << 20;
 
 pub struct Project {
+    pub config: super::config::Config,
+    pub dart_packages: super::native::Packages,
+    pub roles: BTreeMap<String, super::classify::Role>,
     /// Every file, relative to the root, with `/` separators, sorted.
     pub files: BTreeSet<String>,
-    /// Contents of code and schema files up to 1 MiB.
+    /// Bounded code and schema inputs. Generated Dart clients can exceed 1 MiB.
     pub texts: BTreeMap<String, String>,
-    pub packages: Vec<Package>,
+    /// Technology proposals of each manifest: catalog id and evidence.
+    pub manifests: BTreeMap<String, Vec<(&'static str, &'static str)>>,
+    pub(super) infrastructure: super::infrastructure::Inventory,
+    /// Databases named by package manifests and compose files.
+    pub stores: BTreeMap<String, Vec<(usize, &'static str, &'static str)>>,
+    pub(super) python: BTreeMap<String, super::python::Unit>,
+    pub(super) requests: BTreeMap<String, Vec<(super::http::Wrapper, super::model::ClientCall)>>,
+    pub packages: BTreeMap<String, Package>,
+    /// Folders without a manifest that build and deploy their own image.
+    applications: BTreeSet<String>,
 }
 
 pub struct Package {
-    /// Folder name, or empty for a project with a single root package.
-    pub name: String,
     /// Folder relative to the root, empty for the root itself.
     pub dir: String,
     pub next: bool,
@@ -61,70 +46,151 @@ impl Package {
 
 impl Project {
     pub fn load(root: &Path) -> io::Result<Self> {
-        let mut files = BTreeSet::new();
-        walk(root, "", &mut files)?;
+        Self::load_filtered(root, |_| true)
+    }
+
+    pub(super) fn load_filtered(root: &Path, allow: impl Fn(&str) -> bool) -> io::Result<Self> {
+        let mut inventory = super::inventory::Inventory::discover(root)?;
+        let mut roles = super::classify::classify(&inventory.files);
+        let config = super::config::Config::load(root, &mut inventory, &mut roles);
+        inventory.files.retain(|file| {
+            if allow(file) { return true; }
+            roles.remove(file);
+            false
+        });
+        let mut files = inventory.files;
+        files.retain(|file| !roles[file].support());
         let mut texts = BTreeMap::new();
-        let mut packages = Vec::new();
+        let mut packages = BTreeMap::new();
+        let mut manifests = BTreeMap::new();
+        let mut infrastructure = super::infrastructure::Inventory::default();
+        let mut stores = BTreeMap::new();
+        let mut dart_packages = BTreeMap::new();
         for file in &files {
-            let manifest = file == "package.json" || file.ends_with("/package.json");
-            let schema = file.ends_with(".prisma") || (file.ends_with(".sql") && super::sql::is_schema_file(file));
-            if !(manifest || schema || is_code(file) || file.ends_with(".py")) {
+            let (dir, name) = file.rsplit_once('/').unwrap_or(("", file));
+            if MANIFESTS.contains(&name) {
+                let package = packages.entry(dir.to_owned()).or_insert_with(|| Package {
+                    dir: dir.to_owned(), next: false,
+                });
+                if let Some(text) = read_text(root, file)? {
+                    if name == "package.json" {
+                        package.next = super::manifests::dependencies(name, &text).iter().any(|d| d.name == "next");
+                    } else if name == "pubspec.yaml" {
+                        super::native::register_package(&mut dart_packages, dir, &text);
+                    }
+                    let signals = super::technology::manifest(name, &text);
+                    if !signals.is_empty() { manifests.insert(file.clone(), signals); }
+                    let found = super::stores::manifest(name, &text);
+                    if !found.is_empty() { stores.insert(file.clone(), found); }
+                    if name == "pyproject.toml" { texts.insert(file.clone(), text); }
+                }
                 continue;
             }
-            let path = root.join(file);
-            let text = if fs::metadata(&path)?.len() <= MAX_TEXT { fs::read_to_string(path).ok() } else { None };
-            if manifest {
-                let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir);
-                packages.push(Package {
-                    name: dir.rsplit('/').next().unwrap_or_default().to_string(),
-                    dir: dir.to_string(),
-                    next: text.is_some_and(|s| s.contains("\"next\"")),
-                });
-            } else if let Some(text) = text {
+            if has_extension(file, &["yml", "yaml"]) {
+                if let Ok(Some(text)) = read_text(root, file) {
+                    if roles[file] != super::classify::Role::Test {
+                        infrastructure.yaml(file, &text);
+                    }
+                    let signals = super::technology::manifest(name, &text);
+                    if !signals.is_empty() { manifests.insert(file.clone(), signals); }
+                    let found = super::stores::manifest(name, &text);
+                    if !found.is_empty() { stores.insert(file.clone(), found); }
+                }
+                continue;
+            }
+            if super::infrastructure::dockerfile(name) && roles[file] != super::classify::Role::Test {
+                if let Ok(Some(text)) = read_text(root, file) {
+                    infrastructure.docker(file, &text);
+                }
+                continue;
+            }
+            let schema = file.ends_with(".prisma") || (file.ends_with(".sql") && super::sql::is_schema_file(file));
+            if (schema || is_code(file) || name == "requirements.txt" || super::api::proxy(file)
+                || has_extension(file, &["dart", "py", "cql", "rs", "go", "java", "kt"]))
+                && let Some(text) = read_text(root, file)? {
+                if name == "requirements.txt" {
+                    let signals = super::technology::manifest(name, &text);
+                    if !signals.is_empty() { manifests.insert(file.clone(), signals); }
+                }
                 texts.insert(file.clone(), text);
+            } else if matches!(name, "build.gradle" | "build.gradle.kts")
+                // Gradle files of mobile platforms do not make a package.
+                && let Some(text) = read_text(root, file)? {
+                let signals = super::technology::manifest(name, &text);
+                if !signals.is_empty() { manifests.insert(file.clone(), signals); }
             }
         }
-        // A root manifest next to nested packages describes a workspace, not code.
-        if packages.len() > 1 {
-            packages.retain(|package| !package.dir.is_empty());
-        }
-        // Deepest first, so the first match is the package that owns a file.
-        packages.sort_by(|a, b| b.dir.len().cmp(&a.dir.len()).then(a.dir.cmp(&b.dir)));
-        Ok(Self { files, texts, packages })
+        infrastructure.pipeline(root);
+        let mut parser = super::python::parser();
+        let python = texts.iter().filter(|(file, _)| file.ends_with(".py"))
+            .filter_map(|(file, text)| super::python::parse(file, text, &mut parser).map(|unit| (file.clone(), unit)))
+            .collect();
+        let requests = texts.iter().filter_map(|(file, text)| {
+            super::http::parse(file, text).map(|calls| (file.clone(), calls))
+        }).collect();
+        let mut project = Self { files, texts, packages, roles, config, dart_packages, manifests, stores, python, requests, infrastructure,
+            applications: BTreeSet::new() };
+        project.applications = super::infrastructure::applications(&project);
+        super::registrations::refresh(&mut project, &mut parser, None);
+        Ok(project)
     }
 
     pub fn package_of(&self, file: &str) -> Option<&Package> {
-        self.packages
-            .iter()
-            .find(|package| package.relative(file).is_some())
+        let mut path = file;
+        while let Some((dir, _)) = path.rsplit_once('/') {
+            if let Some(package) = self.packages.get(dir) {
+                return Some(package);
+            }
+            path = dir;
+        }
+        self.packages.get("")
     }
 
-    /// The architectural unit a file belongs to: its package name followed by
-    /// the first folder below the package (`src/` is skipped), for example
-    /// `api/products` or `web/app`. Files at the top of a package belong to
-    /// the package itself.
+    pub fn owner<'a>(&'a self, file: &str) -> &'a str {
+        let package = self.package_of(file).map_or("", |p| p.dir.as_str());
+        let owner = super::classify::ancestors(file)
+            .find_map(|dir| self.config.components.get(dir))
+            .filter(|c| c.path.len() >= package.len())
+            .map_or(package, |c| c.path.as_str());
+        if owner.is_empty() { self.application(file).unwrap_or(owner) } else { owner }
+    }
+
+    pub fn application(&self, file: &str) -> Option<&str> {
+        if self.applications.is_empty() { return None; }
+        super::classify::ancestors(file).find_map(|dir| self.applications.get(dir)).map(String::as_str)
+    }
+
+    /// Keep the full relative directory in the identity. Two packages can have
+    /// the same basename, and `src/cart` and `cart` can coexist in one package.
     pub fn module_of(&self, file: &str) -> String {
-        let (name, rest) = match self.package_of(file) {
-            Some(package) if !package.dir.is_empty() => {
-                (package.name.as_str(), &file[package.dir.len() + 1..])
-            }
-            _ => ("", file),
-        };
-        let rest = rest.strip_prefix("src/").unwrap_or(rest);
-        match (rest.split_once('/').map(|(folder, _)| folder), name.is_empty()) {
-            (Some(folder), true) => folder.to_string(),
-            (Some(folder), false) => format!("{name}/{folder}"),
-            (None, true) => "(root)".to_string(),
-            (None, false) => name.to_string(),
+        let package = self.owner(file);
+        let rest = if package.is_empty() { file } else { &file[package.len() + 1..] };
+        let source = rest.strip_prefix("src/").unwrap_or(rest);
+        let leaf = source.split_once('/').map_or(source, |(_, tail)| tail);
+        let dir = file[..file.len() - leaf.len()].trim_end_matches('/');
+        // Reserve the legacy dependency markers used by v1 readers.
+        match dir {
+            "" => "(root)".to_owned(),
+            "database" | "(root)" => format!("./{dir}"),
+            _ if dir.ends_with(" (HTTP)") => format!("{dir}/"),
+            _ => dir.to_owned(),
         }
+    }
+
+    /// The inventory contains all files. Schema files, manifests and passive
+    /// assets do not create application modules just by being present.
+    pub fn module_files(&self) -> impl Iterator<Item = &String> {
+        self.files.iter().filter(|file| {
+            let name = file.rsplit('/').next().unwrap_or(file);
+            !MANIFESTS.contains(&name) && !has_extension(file, &[
+                "sql", "prisma", "cql", "json", "lock", "md", "txt", "png", "jpg", "gif", "ico",
+                "svg", "woff", "woff2", "pdf", "zip", "exe", "dll", "so", "dylib", "pyc",
+            ])
+        })
     }
 
     pub fn code_files(&self) -> impl Iterator<Item = (&String, &String)> {
         self.texts.iter().filter(|(file, _)| is_code(file))
-    }
-
-    pub fn python_files(&self) -> impl Iterator<Item = (&String, &String)> {
-        self.texts.iter().filter(|(file, _)| file.ends_with(".py"))
     }
 
     /// Resolves a relative import to a project file.
@@ -148,25 +214,22 @@ impl Project {
             .iter()
             .map(|suffix| format!("{base}{suffix}"))
             .find(|candidate| self.files.contains(candidate))
+            // With ES modules, TypeScript imports `./keys.js` for `keys.ts`.
+            .or_else(|| {
+                let (stem, extension) = base.rsplit_once('.').filter(|(_, e)| matches!(*e, "js" | "jsx" | "mjs" | "cjs"))?;
+                let source = extension.replace("js", "ts");
+                [format!("{stem}.{source}"), format!("{stem}.tsx")].into_iter().find(|candidate| self.files.contains(candidate))
+            })
     }
 }
 
-fn walk(root: &Path, relative: &str, files: &mut BTreeSet<String>) -> io::Result<()> {
-    for entry in fs::read_dir(root.join(relative))? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        let path = if relative.is_empty() { name.to_string() } else { format!("{relative}/{name}") };
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            if !name.starts_with('.') && !SKIP_DIRS.contains(&name) {
-                walk(root, &path, files)?;
-            }
-        } else if kind.is_file() {
-            files.insert(path);
-        }
-    }
-    Ok(())
+pub(super) fn read_text(root: &Path, file: &str) -> io::Result<Option<String>> {
+    let path = root.join(file);
+    let meta = fs::symlink_metadata(&path)?;
+    let limit = if file.ends_with(".dart") { 4 * MAX_TEXT } else { MAX_TEXT };
+    if !meta.is_file() || meta.len() > limit { return Ok(None); }
+    if meta.len() == 0 { return Ok(Some(String::new())); }
+    Ok(super::config::bounded(&path, limit).ok().and_then(|bytes| String::from_utf8(bytes).ok()))
 }
 
 pub fn has_extension(file: &str, extensions: &[&str]) -> bool {

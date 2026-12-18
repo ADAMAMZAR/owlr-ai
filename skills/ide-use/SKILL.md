@@ -1,9 +1,19 @@
 ---
 name: ide-use
-description: Use when working on local code with the owlr CLI installed to choose or remember the user's editor, file previews, and visible terminal for agent commands.
+description: Use when working on local code with the owlr CLI installed to choose or remember the user's editor, file previews, and visible terminal for agent commands. Also handles explicit requests to configure Owlr Project Map.
 ---
 
 Check whether `owlr` is installed using the shell's command lookup. If it is absent, use the normal tools. When RTK is available, use `rtk proxy owlr` for CLI calls. Otherwise use `owlr` directly.
+
+Only when the user asks about Project Map setup, direct them to **Owlr AI: Scan Project**. The first scan of each repository requires an explicit agent and model choice. The CLI can show the exact proposed input with `owlr map --assist-plan`. Never invoke an agent, fabricate an assisted section or repeat AI setup during ordinary work. Normal scans use the saved configuration locally.
+
+For explicitly requested manual edits after setup, preserve the assisted section in `.owlr/project.json`. Use one version 1 document per requested root. Example of manual keys:
+
+```json
+{"version":1,"components":[{"path":"apps/site","name":"Site","kind":"frontend","entryPoints":["apps/site/lib/main.dart"]}],"roles":{"ops":"infrastructure"}}
+```
+
+Use existing relative paths with forward slashes. Component kinds are application, frontend, backend, service, domain, library, workflow, infrastructure and configuration. Preserve manual choices. Omit uncertain hints. Never create graph facts, dependencies, commands or snapshots. Leave providers and exclusions unchanged unless requested. If edits are authorized, validate using `owlr map --check-config` in that root. Stop after configuration. Never repeat this step during ordinary work.
 
 On first use, read the optional user file `~/.owlr/preferences.json`. If preferences are missing, ask in the user's language which editor they use and whether they want the integrated terminal when available or a separate terminal. Offer automatic shell choice unless they have a preference. Use choices they have already given. A one-off request applies immediately and changes the saved default only if requested. Save the agreed defaults as UTF-8 JSON in this user file, preserving unrelated keys.
 

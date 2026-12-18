@@ -76,7 +76,7 @@ const GROUPS: &[(&str, &[Command])] = &[
             Command(
                 "map",
                 "Show modules, data, pages and routes",
-                "map [ROOT] [--format json|mermaid]\n           [--view all|architecture|data|pages] [--out FILE]",
+                "map [ROOT] [--format json|mermaid|inventory]\n           [--view all|architecture|data|pages] [--out FILE]\n     map [ROOT] --scan-status | --check-config\n     map [ROOT] --assist-plan | --workspace-plan --peer ROOT ...\n     map [ROOT] --assist | --workspace-assist --peer ROOT ...\n           --agent codex|claude-code --model MODEL --plan-id ID [--effort LEVEL]",
             ),
             Command(
                 "map diff",
@@ -174,7 +174,7 @@ pub fn command_help(name: &str) -> bool {
         }
         "run" => note("--raw streams the original output. Quote the command as one argument."),
         "map" => {
-            note("ROOT defaults to the current folder. Use owlr map diff to compare snapshots.")
+            note("Review the plan before starting assisted setup. For one joint workspace scan repeat --peer in the same order with both workspace commands and pass the shared plan ID. Later scans use local hints.")
         }
         _ => {}
     }

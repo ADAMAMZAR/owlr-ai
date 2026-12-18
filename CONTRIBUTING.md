@@ -42,7 +42,7 @@ git switch --no-track -c fix/replay-focus origin/main
 
 ## Make and test a change
 
-See [Build from source](README.md#build-from-source) for prerequisites and
+See [Build from source](docs/development.md#build-from-source) for prerequisites and
 installation. You can run the tests without installing hooks in your account.
 Use stable Rust and Node.js 22 to match the release checks.
 
@@ -60,7 +60,7 @@ npm ci
 npm test
 ```
 
-If a change crosses the [CLI and editor boundary](README.md#how-the-two-halves-talk),
+If a change crosses the [CLI and editor boundary](docs/architecture.md#how-the-two-halves-talk),
 run both suites and try the affected workflow in a trusted local test
 workspace. Record the editor, operating system and CLI and extension versions.
 An installed CLI and extension can be on different releases.
@@ -98,4 +98,4 @@ Leave version numbers and release dates for the release PR.
    title so each change is easy to find in the release history.
 
 Merging a PR does not publish a release. Maintainers prepare a separate
-[release PR](README.md#marketplace-packages) and tag its merged commit.
+[release PR](docs/development.md#marketplace-packages) and tag its merged commit.

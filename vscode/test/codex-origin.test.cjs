@@ -124,7 +124,7 @@ test("Desktop replays each selected worker's edit to a shared file once", { time
     for (const selection of [{ agent: "codex", session: "s" }, { agent: "codex", session: "s", subagent: "b" }]) {
         const owner = selection.subagent ? sibling : root;
         const file = path.join(owner, "shared.rs");
-        const edits = [];
+        const edits = [], recorded = [], missingText = [];
         let finish;
         const complete = new Promise(resolve => { finish = resolve; });
         const errors = [];
@@ -139,9 +139,11 @@ test("Desktop replays each selected worker's edit to a shared file once", { time
             assert.equal(method, "thread/items/list");
             if (p.threadId === "s") finish();
             if (p.threadId === "s" || p.turnId) return { data: [], nextCursor: null };
-            const row = { item: { id: "edit", type: "fileChange", status: "completed", changes: [{ path: path.relative(root, file), kind: { type: "add" } }] },
+            const row = { item: { id: "edit", type: "fileChange", status: "completed", changes: [{ path: path.relative(root, file), kind: { type: "add" }, diff: "created\n" }] },
                 turnId: p.threadId + "-turn", completedAtMs: Date.now() };
-            return { data: [row, row], nextCursor: null };
+            const incomplete = { ...row, item: { ...row.item, id: "incomplete",
+                changes: [{ ...row.item.changes[0], diff: undefined }] } };
+            return { data: [incomplete, row, row], nextCursor: null };
         } };
         const origins = new CodexOrigins(client);
         const tracker = new Tracker(selection);
@@ -149,7 +151,22 @@ test("Desktop replays each selected worker's edit to a shared file once", { time
         const other = followDesktop(folders[owner === root ? 1 : 0], owner === root ? sibling : root, client, () => true, () => true,
             () => edits.push(["wrong folder"]), message => errors.push(message));
         const desktop = followDesktop(folders[owner === root ? 0 : 1], owner, client, () => true, thread => tracker.accept(origins.fromThread(thread)),
-            (_change, thread, group, itemId) => edits.push([thread.id, group, itemId]), message => { errors.push(message); finish(); }, () => children);
+            (change, thread, group, itemId) => {
+                const { resolveReveal } = require("../out/change-attribution");
+                assert.equal(change.expectedText, "created\n");
+                const attribute = disk => {
+                    let ranges;
+                    resolveReveal(change, disk, "Codex Desktop")?.attribute(written => { ranges = written; });
+                    return ranges;
+                };
+                assert.deepEqual(attribute("created\n"), [[0, 0]]);
+                assert.equal(attribute("rewritten\n"), undefined);
+                edits.push([thread.id, group, itemId]);
+            }, message => { errors.push(message); finish(); }, () => children,
+            (change, thread, group) => {
+                assert.equal(change.added, true);
+                (change.expectedText === undefined ? missingText : recorded).push([thread.id, group]);
+            });
         try {
             changed({ scheme: "file", fsPath: file });
             await complete;
@@ -157,6 +174,9 @@ test("Desktop replays each selected worker's edit to a shared file once", { time
             await new Promise(resolve => setTimeout(resolve, 100));
             assert.deepEqual(errors, []);
             assert.deepEqual(edits, selection.subagent ? [["b", "b/b-turn", "edit"]] : [["a", "a/a-turn", "edit"], ["b", "b/b-turn", "edit"]]);
+            // Live Impact records the edits that this window does not follow.
+            assert.deepEqual(recorded, [["a", "a/a-turn"], ["b", "b/b-turn"]]);
+            assert.deepEqual(missingText, recorded);
         } finally { desktop.dispose(); other.dispose(); }
     }
 });

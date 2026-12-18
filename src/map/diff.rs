@@ -15,6 +15,8 @@ pub struct Difference {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Section {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub documents: Vec<String>,
     /// New or dropped tables with their columns.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tables: BTreeMap<String, Vec<String>>,
@@ -37,11 +39,15 @@ pub struct Section {
     pub modules: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<Finding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<(String, String, super::evidence::Relation)>,
 }
 
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Changed {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub documents: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub renamed_columns: Vec<Rename>,
     /// `Table.column`: `old type` → `new type`.
@@ -55,6 +61,14 @@ pub struct Changed {
 pub fn compare(old: &Model, new: &Model) -> Difference {
     let mut d = Difference::default();
     tables(old, new, &mut d);
+    for (id, model) in &new.document_models {
+        match old.document_models.get(id) {
+            None => d.added.documents.push(id.clone()),
+            Some(before) if before.shape() != model.shape() => d.changed.documents.push(id.clone()),
+            _ => {}
+        }
+    }
+    d.removed.documents.extend(old.document_models.keys().filter(|id| !new.document_models.contains_key(*id)).cloned());
     for (name, values) in &new.enums {
         if !old.enums.contains_key(name) {
             d.added.enums.insert(name.clone(), values.clone());
@@ -82,23 +96,31 @@ pub fn compare(old: &Model, new: &Model) -> Difference {
     let old_relations: Vec<Relation> = old.relations.iter().map(renamed).collect();
     (d.added.relations, d.removed.relations) = set_difference(&old_relations, &new.relations);
 
-    let old_routes: BTreeMap<String, &Route> = old.routes.iter().map(|r| (r.key(), r)).collect();
-    let new_routes: BTreeMap<String, &Route> = new.routes.iter().map(|r| (r.key(), r)).collect();
+    let old_routes: BTreeMap<_, _> = old.routes.iter().map(|r| (r.identity(), r)).collect();
+    let new_routes: BTreeMap<_, _> = new.routes.iter().map(|r| (r.identity(), r)).collect();
     for (key, route) in &new_routes {
         match old_routes.get(key) {
             None => d.added.routes.push((*route).clone()),
             Some(before) if before.handler != route.handler => {
-                d.changed.handlers.push((key.clone(), before.handler.clone(), route.handler.clone()));
+                let mut label = route.key();
+                if new.routes.iter().any(|r| {
+                    r.protocol() == route.protocol() && r.method == route.method
+                        && r.path == route.path && r.file != route.file
+                }) {
+                    label = format!("{label} ({})", route.file);
+                }
+                d.changed.handlers.push((label, before.handler.clone(), route.handler.clone()));
             }
             Some(_) => {}
         }
     }
     d.removed.routes = old_routes.iter().filter(|(k, _)| !new_routes.contains_key(*k)).map(|(_, r)| (*r).clone()).collect();
 
-    let path = |p: &Page| p.path.clone();
-    d.added.pages = new.pages.iter().filter(|p| !old.pages.iter().any(|o| o.path == p.path)).cloned().collect();
-    d.removed.pages = old.pages.iter().filter(|p| !new.pages.iter().map(path).any(|n| n == p.path)).cloned().collect();
-    let edge = |n: &Navigation| (n.from.clone(), n.to.clone());
+    let old_pages: BTreeSet<_> = old.pages.iter().map(|p| (&p.package, &p.path)).collect();
+    let new_pages: BTreeSet<_> = new.pages.iter().map(|p| (&p.package, &p.path)).collect();
+    d.added.pages = new.pages.iter().filter(|p| !old_pages.contains(&(&p.package, &p.path))).cloned().collect();
+    d.removed.pages = old.pages.iter().filter(|p| !new_pages.contains(&(&p.package, &p.path))).cloned().collect();
+    let edge = |n: &Navigation| (n.package.clone(), n.from.clone(), n.to.clone());
     let old_edges: BTreeSet<_> = old.navigation.iter().map(edge).collect();
     let new_edges: BTreeSet<_> = new.navigation.iter().map(edge).collect();
     d.added.navigation = new.navigation.iter().filter(|n| !old_edges.contains(&edge(n))).cloned().collect();
@@ -106,8 +128,13 @@ pub fn compare(old: &Model, new: &Model) -> Difference {
 
     d.added.modules = module_difference(&old.modules, &new.modules);
     d.removed.modules = module_difference(&new.modules, &old.modules);
+    if old.graph_version == 1 && new.graph_version == 1 {
+        let facts = |m: &Model| m.dependencies.iter().filter(|e| !e.candidate)
+            .map(|e| (e.from.clone(), e.to.clone(), e.kind)).collect::<Vec<_>>();
+        (d.added.dependencies, d.removed.dependencies) = set_difference(&facts(old), &facts(new));
+    }
     (d.added.findings, d.removed.findings) = set_difference(&old.findings, &new.findings);
-    d.summary = summary(&d);
+    d.summary = summary(&d, old, new);
     d
 }
 
@@ -197,7 +224,7 @@ fn module_difference(
         .collect()
 }
 
-fn summary(d: &Difference) -> String {
+fn summary(d: &Difference, old: &Model, new: &Model) -> String {
     let mut parts = Vec::new();
     let mut count = |n: usize, sign: &str, one: &str, many: &str| {
         if n > 0 {
@@ -205,6 +232,9 @@ fn summary(d: &Difference) -> String {
         }
     };
     count(d.added.tables.len(), "+", "table", "tables");
+    count(d.added.documents.len(), "+", "document", "documents");
+    count(d.removed.documents.len(), "-", "document", "documents");
+    count(d.changed.documents.len(), "~", "document changed", "documents changed");
     count(d.removed.tables.len(), "-", "table", "tables");
     count(d.added.columns.values().map(Vec::len).sum(), "+", "column", "columns");
     count(d.removed.columns.values().map(Vec::len).sum(), "-", "column", "columns");
@@ -215,8 +245,16 @@ fn summary(d: &Difference) -> String {
     count(d.removed.routes.len(), "-", "route", "routes");
     count(d.added.pages.len(), "+", "page", "pages");
     count(d.removed.pages.len(), "-", "page", "pages");
-    let new_modules = d.added.modules.len();
-    count(new_modules, "~", "module dependency changed", "module dependencies changed");
+    count(d.added.navigation.len(), "+", "link", "links");
+    count(d.removed.navigation.len(), "-", "link", "links");
+    let added = d.added.modules.keys().filter(|m| !old.modules.contains_key(*m)).count();
+    let removed = d.removed.modules.keys().filter(|m| !new.modules.contains_key(*m)).count();
+    let changed = new.modules.iter().filter(|(m, deps)| old.modules.get(*m).is_some_and(|prev| prev != *deps)).count();
+    count(added, "+", "module", "modules");
+    count(removed, "-", "module", "modules");
+    count(changed, "~", "module dependency changed", "module dependencies changed");
+    count(d.added.dependencies.len(), "+", "file dependency", "file dependencies");
+    count(d.removed.dependencies.len(), "-", "file dependency", "file dependencies");
     for finding in &d.added.findings {
         parts.push(format!("new {}: {}", finding.kind, finding.subject));
     }
@@ -231,6 +269,9 @@ pub fn text(d: &Difference) -> String {
         out.push('\n');
     };
     for (sign, section) in [("+", &d.added), ("-", &d.removed)] {
+        for id in &section.documents {
+            line(format!("{sign} document {id}"));
+        }
         for (table, columns) in &section.tables {
             line(format!("{sign} table {table} ({})", columns.join(", ")));
         }
@@ -246,13 +287,17 @@ pub fn text(d: &Difference) -> String {
             line(format!("{sign} relation {} → {}", relation.from, relation.to));
         }
         for route in &section.routes {
-            line(format!("{sign} route {} → {}", route.key(), route.handler));
+            line(format!("{sign} route {} → {} ({})", route.key(), route.handler, route.file));
         }
         for page in &section.pages {
             line(format!("{sign} page {} ({})", page.path, page.file));
         }
         for nav in &section.navigation {
-            line(format!("{sign} link {} → {}", nav.from, nav.to));
+            let scope = if nav.package.is_empty() { String::new() } else { format!(" ({})", nav.package) };
+            line(format!("{sign} link {} → {}{scope}", nav.from, nav.to));
+        }
+        for (from, to, kind) in &section.dependencies {
+            line(format!("{sign} {kind:?} {from} → {to}"));
         }
         for (module, dependencies) in &section.modules {
             if dependencies.is_empty() {
@@ -265,6 +310,9 @@ pub fn text(d: &Difference) -> String {
         for finding in &section.findings {
             line(format!("{sign} {} [{}] {}: {}", finding.kind, finding.severity, finding.subject, finding.detail));
         }
+    }
+    for id in &d.changed.documents {
+        line(format!("~ document {id}"));
     }
     for rename in &d.changed.renamed_columns {
         line(format!("~ column {}.{} → {} ({})", rename.table, rename.from, rename.to, rename.evidence));

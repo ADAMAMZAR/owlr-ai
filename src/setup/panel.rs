@@ -78,7 +78,7 @@ fn plan(agent: &str, data: &mut Value) -> io::Result<Status> {
                 data["disableAllHooks"] = json!(false);
                 status.action = Some("global");
             } else {
-                status.active = events - hooks::merge(data, agent, "^(Edit|Write)$", None)?
+                status.active = events - hooks::merge(data, agent, hooks::CLAUDE_TOOLS, None)?
                     + usize::from(plugin == Some(true));
             }
         }

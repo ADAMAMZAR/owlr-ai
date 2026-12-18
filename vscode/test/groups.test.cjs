@@ -92,6 +92,27 @@ test("Last AI Changes scopes stored groups, mixed edits and the last badge to op
     assert.equal(tree.getChildren(history[0])[0].kind, "structure");
     assert.equal(tree.getTreeItem(history[0]).description, "1 file");
     assert.equal(tree.getTreeItem(history[0]).label, "(last) Other project");
+
+    // A single prompt can edit files in more than one folder, in either order.
+    const change = prefix => ({ before: prefix + "0", after: prefix + "1", summary: prefix, lines: ["+ " + prefix] });
+    tree.setStructure("both", change("a"), first);
+    tree.setStructure("both", change("b"), second);
+    tree.setStructure("both", { ...change("a"), before: "a1", after: "a2" }, first);
+    assert.equal(tree.structureBefore("both", first), "a0");
+    assert.equal(tree.structureBefore("both", second), "b0");
+    assert.deepEqual([...tree.snapshots(first)].sort(), ["a0", "a2"]);
+    assert.deepEqual([...tree.snapshots(second)].sort(), ["b0", "b1"]);
+    assert.deepEqual(tree.withStructure(second).map(g => [g.before, g.after]), [["b0", "b1"]]);
+    assert.deepEqual(tree.withStructure(first).map(g => [g.before, g.after]), [["a0", "a2"]]);
+    const changes = () => tree.getChildren(history[2]).filter(n => n.kind === "structure")
+        .flatMap(n => tree.getChildren(n).map(line => line.text));
+    assert.deepEqual(changes().sort(), ["+ a", "+ b"]);
+    vscode.workspace.workspaceFolders = [folder(second)];
+    updateFolders();
+    assert.deepEqual(changes(), ["+ b"]);
+    vscode.workspace.workspaceFolders = [folder(first), folder(second)];
+    updateFolders();
+    assert.deepEqual(changes().sort(), ["+ a", "+ b"]);
     history.push({ id: "bare", title: "No agent", files: [local, other, other] });
     vscode.workspace.workspaceFolders = [folder(first)];
     updateFolders();
@@ -164,7 +185,7 @@ function agentFilter(t, groups) {
     };
     const run = id => { commands[id](); return pickers.at(-1); };
     const choose = (...labels) => { const picker = run("owlr.filterGroups"); picker.tick(...labels); picker.accept(); };
-    return { vscode, view, context, state, messages, entry, open, run, choose };
+    return { root, vscode, view, context, state, messages, entry, open, run, choose };
 }
 const recorded = [
     { id: "c2", title: "Cart", agent: "Claude Code" },
@@ -175,7 +196,7 @@ const recorded = [
 ];
 
 test("the agent filter applies to the tree and the picker, survives a reload and keeps the full history", async t => {
-    const { view, context, state, entry, open, run, choose } = agentFilter(t, recorded);
+    const { root, view, context, state, entry, open, run, choose } = agentFilter(t, recorded);
     let { tree, ids } = open();
     const everything = ["c2", "x2", "d1", "old", "x1"];
     assert.deepEqual(ids(), everything);
@@ -198,7 +219,7 @@ test("the agent filter applies to the tree and the picker, survives a reload and
     tree.record("x3", "Shown", "Codex", entry("x3.ts"));
     assert.deepEqual(ids(), ["x3", "x2", "x1"]);
     assert.deepEqual(labels(), ["$(chevron-right) (last) Shown", "$(chevron-right) Totals", "$(chevron-right) Checkout"]);
-    assert.deepEqual(tree.withStructure(), []);
+    assert.deepEqual(tree.withStructure(root), []);
 
     ({ tree, ids } = open());
     assert.deepEqual(ids(), ["x3", "x2", "x1"]);

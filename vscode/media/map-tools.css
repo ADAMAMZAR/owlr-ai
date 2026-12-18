@@ -1,0 +1,153 @@
+#map-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.tool-layers, .tool-lists { display: flex; align-items: center; gap: 3px; }
+.tool-divider { flex: none; width: 1px; height: 16px; margin: 0 4px; background: var(--line); }
+#map-actions button { gap: 6px; }
+.live-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid currentColor; }
+.layer-live[aria-pressed=true] .live-dot { border-color: var(--added); background: var(--added); }
+.layer-live[data-paused] .live-dot { background: transparent; }
+@media (prefers-reduced-motion: no-preference) {
+    .layer-live[aria-pressed=true]:not([data-paused]) .live-dot { animation: live-pulse 1.8s ease-out infinite; }
+}
+@keyframes live-pulse { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--added) 55%, transparent); } to { box-shadow: 0 0 0 6px transparent; } }
+.layer-warnings .icon { width: 14px; height: 14px; color: var(--muted); }
+.layer-warnings[aria-pressed=true] .icon { color: var(--vscode-editorWarning-foreground, #cca700); }
+.layer-count { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+#counts { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.file-mark { color: var(--accent); }
+.brand:is([data-tech=Rust], [data-tech=Swift], [data-tech=HTML]) { fill: var(--vscode-charts-orange, #d28354); }
+.brand:is([data-tech=JavaScript], [data-tech=JSON]) { fill: var(--vscode-charts-yellow, #c99e2a); }
+.brand:is([data-tech=Ruby], [data-tech=Svelte], [data-tech=Scala]) { fill: var(--vscode-charts-red, #e45757); }
+.brand:is([data-tech=Kotlin], [data-tech=CSS], [data-tech=Elixir], [data-tech=PHP]) { fill: var(--vscode-charts-purple, #bc8af2); }
+.brand:is([data-tech=Shell], [data-tech=Vue]) { fill: var(--vscode-charts-green, #43ad80); }
+.file-mark rect { fill: currentColor; fill-opacity: .12; stroke: currentColor; }
+.file-mark text { fill: currentColor; font-size: 9px; font-weight: bold; text-anchor: middle; }
+#map-actions button { padding: 3px 7px; color: var(--text); border-radius: 4px; white-space: nowrap; }
+#map-actions button[aria-pressed=true] { color: var(--accent); background: var(--box); }
+#map-tools { position: absolute; top: 12px; left: 12px; bottom: 56px; display: flex; flex-direction: column;
+    width: min(320px, calc(100% - 24px)); border: 1px solid var(--line); background: var(--box);
+    border-radius: 8px; overflow: hidden; box-shadow: 0 4px 18px #0003; font-size: 12px; line-height: 1.45; }
+#map-tools button { border-radius: 4px; }
+.tool-head { display: flex; align-items: center; gap: 2px; padding: 5px 6px 5px 12px; border-bottom: 1px solid var(--line); flex: none; }
+.tool-head h2 { flex: 1; margin: 0; font-size: 13px; font-weight: 600; }
+.tool-head .action { width: 26px; height: 26px; color: var(--muted); }
+.tool-top { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-bottom: 1px solid var(--line); flex: none; }
+.tool-top:not(:has(> :not(.sr-only))) { padding: 0; border: 0; }
+.tool-choices { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); }
+.tool-choices button { flex: 1 1 auto; gap: 6px; min-height: 24px; padding: 0 8px; color: var(--muted); white-space: nowrap; }
+.tool-choices button[aria-pressed=true] { color: var(--text); font-weight: 600; background: color-mix(in srgb, var(--agent, var(--text)) 16%, var(--box)); }
+.agent-dot { flex: none; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--agent); }
+.tool-task { display: flex; align-items: center; gap: 8px; }
+.tool-top .tool-task select { flex: 1; }
+.tool-top select { flex: none; width: 100%; max-width: none; min-width: 0; }
+.tool-top .ins-buttons { margin: 0; }
+.tool-waiting { display: flex; align-items: baseline; gap: 8px; color: var(--muted); }
+.tool-summary { font-weight: 600; }
+.tool-info { color: var(--muted); }
+.tool-branch { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tool-branch .icon { width: 14px; height: 14px; color: var(--muted); }
+.tool-branch span { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-branch code { margin-left: auto; padding-left: 6px; color: var(--muted); font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap; }
+.tool-stat { display: flex; justify-content: space-between; color: var(--muted); }
+.tool-delta { display: inline-flex; gap: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tool-delta [data-impact], .tool-letter { color: var(--impact); }
+.tool-body { flex: 1; min-height: 0; overflow: auto; padding-bottom: 8px; scroll-padding-top: 36px; }
+.tool-fold { position: sticky; top: 0; z-index: 1; width: 100%; justify-content: flex-start; gap: 6px; min-height: 28px; padding: 0 12px 0 8px; font-weight: 600; background: var(--box); }
+#map-tools .tool-fold { border-radius: 0; }
+#map-tools .tool-fold:hover { background: color-mix(in srgb, var(--text) 9%, var(--box)); }
+.tool-fold .icon { width: 12px; height: 12px; color: var(--muted); }
+.tool-fold[aria-expanded=true] .icon { transform: rotate(90deg); }
+.tool-count { margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: 9px; font-size: 11px; font-weight: 400; line-height: 18px; text-align: center;
+    color: var(--vscode-badge-foreground, var(--text)); background: var(--vscode-badge-background, color-mix(in srgb, var(--text) 16%, transparent)); }
+.tool-hint { margin: 0; padding: 0 12px 6px 26px; color: var(--muted); overflow-wrap: anywhere; }
+.tool-row { position: relative; }
+.tool-row:is(:hover, :focus-within) { background: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--text) 7%, transparent)); }
+.tool-file { width: 100%; gap: 8px; min-height: 26px; padding: 3px 12px 3px 26px; justify-content: flex-start; text-align: left; }
+#map-tools .tool-file { border-radius: 0; }
+.tool-file:hover:enabled { background: transparent; }
+.tool-file:disabled { opacity: 1; color: var(--muted); }
+.file-icon { flex: none; overflow: visible; }
+.file-icon .icon { color: var(--muted); }
+.tool-text { flex: 1; min-width: 0; }
+.tool-name { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+.tool-name span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tool-name span:first-child { flex: 0 1 auto; }
+.tool-row[data-impact=removed] .tool-name span:first-child { text-decoration: line-through; }
+.tool-dir { flex: 1 9999 0; }
+.tool-dir, .tool-meta { color: var(--muted); font-size: 11px; }
+.tool-note { display: block; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-meta { display: inline-flex; align-items: center; gap: 6px; flex: none; font-variant-numeric: tabular-nums; }
+.tool-letter { flex: none; width: 12px; text-align: center; font-weight: 600; }
+/* Takes the place of the time or the totals while the row is in use. */
+#map-tools .tool-open { position: absolute; right: 30px; top: 2px; width: 22px; height: 22px; opacity: 0; color: var(--text); }
+#map-tools .tool-row:is([data-impact=read], [data-impact=unreferenced], [data-impact=unreachable], [data-impact=intent]) .tool-open { right: 8px; }
+.tool-open .icon { width: 14px; height: 14px; }
+#map-tools .tool-row:is(:hover, :focus-within) .tool-open { opacity: 1; }
+.tool-row:has(.tool-open):is(:hover, :focus-within) .tool-meta { visibility: hidden; }
+.tool-total { display: flex; gap: 10px; padding: 3px 12px 3px 26px; }
+.tool-total > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-body .tool-skeleton { padding-left: 26px; }
+.tool-skeleton.tool-top { flex-direction: column; padding: 14px 12px; }
+.tool-more:empty { display: none; }
+#map-tools .tool-more-button { width: 100%; min-height: 28px; color: var(--accent); font-size: 12px; border-radius: 0; }
+.tool-empty { display: flex; flex-direction: column; gap: 4px; padding: 28px 24px; text-align: center; color: var(--muted); }
+.tool-empty strong { color: var(--text); font-weight: 600; }
+.tool-key { display: flex; gap: 16px; flex: none; padding: 7px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+.tool-key span { display: flex; align-items: center; gap: 6px; }
+.tool-key span::before { content: ""; width: 16px; height: 10px; border: 1.5px solid currentColor; border-radius: 3px; }
+.tool-key .maybe::before { border-style: dashed; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (prefers-reduced-motion: no-preference) {
+    .tool-fold .icon { transition: transform .12s ease-out; }
+    #map-tools[aria-busy] .tool-refresh .icon { animation: tool-spin .9s linear infinite; }
+}
+@keyframes tool-spin { to { transform: rotate(360deg); } }
+[data-impact=read] { --impact: var(--accent); }
+[data-masked] { display: none !important; }
+[data-impact=candidate], [data-impact=unreachable], [data-impact=unreferenced] { --impact: var(--vscode-editorWarning-foreground, #ecc94b); }
+.node[data-impact=candidate] > .shape { stroke-dasharray: 4 2; }
+[data-impact=intent] { --impact: var(--vscode-editorWarning-foreground, #ecc94b); }
+[data-impact=added], [data-impact=untracked] { --impact: var(--added); }
+[data-impact=edited], [data-impact=renamed] { --impact: var(--changed); }
+[data-impact=removed] { --impact: var(--removed); }
+[data-impact=conflict] { --impact: var(--conflict); }
+[data-impact=potential] { --impact: var(--vscode-charts-purple, #bd8df6); }
+/* Reset on every marked element: a card must not inherit the mix of its area. */
+[data-impact] { --paint: var(--impact); --wash: color-mix(in srgb, var(--impact) 13%, var(--box)); }
+[data-impact=read], [data-impact=potential], [data-impact=intent] { --wash: color-mix(in srgb, var(--impact) 6%, var(--box)); }
+.node[data-impact] > .shape { stroke: var(--paint); stroke-width: 2.6; fill: var(--wash); }
+.node:is([data-impact=read], [data-impact=potential], [data-impact=intent], [data-impact=candidate]) > .shape { stroke-width: 1.8; }
+.stack-far .node[data-impact] > .shape { stroke-width: 4; }
+.mark-badge { pointer-events: none; }
+.mark-badge rect { fill: var(--canvas); stroke: var(--paint, var(--impact)); stroke-width: 1.2; }
+.mark-badge text { fill: var(--impact); font-size: 11.5px; font-weight: 700; }
+.stack-far .mark-badge > g { transform: scale(2.2); }
+/* Nothing disappears. What was touched stays bright, its neighbours less so. */
+.lens:not(.tracing) :is(.node, .group, .data-area, .api-region):not([data-lit], .highlight, .active, :focus-visible, :focus-within) { opacity: .26; }
+.lens:not(.tracing) :is(.node, .group)[data-lit=near]:not(.highlight, .active, :focus-visible) { opacity: .66; }
+.lens:not(.tracing) .api-region:not([data-lit]) .node { opacity: 1; }
+.lens:not(.tracing) :is(.edge:not(.secondary), .data-edge):not([data-lit], .highlight) { opacity: .1; }
+.lens:not(.tracing) :is(.edge:not(.secondary), .data-edge)[data-lit=near]:not(.highlight) { opacity: .5; }
+/* Pointing at a card shows its links. What was not touched must not light up again. */
+.lens.tracing .node:not([data-lit], .traced, .highlight, .active) { opacity: .26; }
+@media (prefers-reduced-motion: no-preference) {
+    #viewport :is(.node, .group, .edge, .data-edge, .data-area) { transition: opacity .16s; }
+}
+.node[data-impact=potential] > .shape { stroke-dasharray: 6 3; }
+.node[data-impact=intent] > .shape { stroke-dasharray: 3 2; }
+#map-tools:not([hidden]) ~ #inspector.on-left { left: auto; right: 12px; }
+@media (min-width: 760px) {
+    main:has(#map-tools:not([hidden])) #canvas { left: 340px; width: calc(100% - 340px); }
+}
+@media (max-width: 759px) {
+    #map-tools { width: auto; right: 12px; top: auto; max-height: 42%; }
+    main:has(#map-tools:not([hidden])) #canvas { height: calc(58% - 52px); }
+}
+@media (max-width: 650px) {
+    #map-actions button { padding-inline: 3px; }
+    .layer-warnings > span:not(.layer-count) { display: none; }
+}
+@media (max-width: 440px) {
+    #map-actions { gap: 1px; }
+    #counts, #info { display: none; }
+    footer { overflow-x: auto; }
+}

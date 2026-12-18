@@ -4,7 +4,7 @@ import * as vscode from "vscode";
 import { codexHome, fileKey, owlrCommand } from "./codex-hooks";
 import { CodexConnection } from "./codex-client";
 import { CodexThread } from "./codex-origin";
-import { desktopUpdate, FileChange } from "./patch";
+import { desktopAddition, desktopUpdate, FileChange } from "./patch";
 import { isInside } from "./workspace";
 
 type DesktopItem = {
@@ -12,7 +12,7 @@ type DesktopItem = {
     item: { id: string; type: string; status: string; content?: { type: string; text?: string }[]; changes?: { path: string; kind: { type: string; move_path?: string }; diff: string }[] };
     completedAtMs: number | null;
 };
-type Hook = { command?: string; enabled: boolean; trustStatus: string; sourcePath: string; eventName: string };
+export type Hook = { command?: string; enabled: boolean; trustStatus: string; sourcePath: string; eventName: string };
 const windowMs = 12000;
 
 // A response may include messages from adjacent turns or a later follow-up.
@@ -31,7 +31,7 @@ export function editTitle(items: DesktopItem[], turnId: string, editedAt: number
     return title && title.length > 72 ? title.slice(0, 71) + "…" : title;
 }
 
-export function approvedHook(hook: Hook, files: string[]) {
+export function approvedHook(hook: Hook, files: readonly string[]) {
     if (!hook.enabled || hook.trustStatus !== "trusted" || hook.eventName !== "postToolUse"
         || !hook.command || !hook.sourcePath || !files.some(file => fileKey(file) === fileKey(hook.sourcePath))) return false;
     return owlrCommand(hook.command);
@@ -39,7 +39,8 @@ export function approvedHook(hook: Hook, files: string[]) {
 
 export function followDesktop(folder: vscode.WorkspaceFolder, root: string, client: CodexConnection, following: () => boolean,
     accept: (thread: CodexThread, file: string, group: string, title?: string) => boolean | Promise<boolean>, emit: (change: FileChange, thread: CodexThread, group: string, itemId: string, title?: string) => void,
-    warn: (message: string) => void, knownChildren: () => CodexThread[] = () => []): vscode.Disposable {
+    warn: (message: string) => void, knownChildren: () => CodexThread[] = () => [],
+    record: (change: FileChange, thread: CodexThread, group: string) => void = () => undefined): vscode.Disposable {
     // File notifications only wake the reader. A completed Codex item supplies attribution and lines.
     // Watching every file is only useful while the workspace has Codex hooks: a build
     // writing thousands of files would otherwise wake this extension for nothing.
@@ -164,8 +165,12 @@ export function followDesktop(folder: vscode.WorkspaceFolder, root: string, clie
                                 titles.set(group, editTitle(first?.data ?? [], turnId, completedAtMs));
                             }
                             if (disposed || !following()) return;
-                            if (!await accept(thread, file, group, titles.get(group)) || disposed || !following()) continue;
-                            emit(c.kind.type === "add" ? { path: file, added: true, hunks: [] } : desktopUpdate(file, c.diff), thread, group, item.id, titles.get(group));
+                            const change = c.kind.type === "add" ? desktopAddition(file, c.diff) : desktopUpdate(file, c.diff);
+                            // A completed add without its contents still belongs on the map.
+                            // Replay and line attribution require the creation receipt.
+                            record(change ?? { path: file, added: true, hunks: [] }, thread, group);
+                            if (!change || !await accept(thread, file, group, titles.get(group)) || disposed || !following()) continue;
+                            emit(change, thread, group, item.id, titles.get(group));
                         }
                     }
                     cursor = pastWindow || !pending.size ? null : page.nextCursor;

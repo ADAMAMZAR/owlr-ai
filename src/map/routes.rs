@@ -1,5 +1,4 @@
-//! HTTP routes declared in code and the client requests that reach them.
-//! These scanners cover a file when no graph tool has indexed it.
+//! API declarations in code and the HTTP requests that reach them.
 
 use super::{
     model::{ClientCall, Route},
@@ -7,10 +6,8 @@ use super::{
     scan::{Project, is_identifier, normalize_target, path_matches, string_at},
 };
 
-mod fastapi;
-mod js;
-
-pub use fastapi::scan as scan_fastapi;
+pub(super) mod fastapi;
+pub(super) mod js;
 
 const NEST_METHODS: &[(&str, &str)] = &[
     ("@Get(", "GET"),
@@ -24,60 +21,28 @@ const NEST_METHODS: &[(&str, &str)] = &[
 ];
 const HTTP_METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
-/// Routes a file declares, by any framework owlr recognizes.
+/// Next.js handlers a file declares, where the style applies. NestJS and
+/// router libraries are read from syntax trees in `typescript.rs`.
 pub fn scan(project: &Project, file: &str, text: &str) -> Vec<Route> {
-    let mut routes = nest(file, text);
-    routes.extend(next_handlers(project, file, text));
-    routes.extend(js::scan(file, text));
-    routes
+    if super::extractors::active(project, file, "next") {
+        next_handlers(project, file, text)
+    } else {
+        vec![]
+    }
 }
 
-/// NestJS controllers: `@Controller('prefix')` and method decorators.
-fn nest(file: &str, text: &str) -> Vec<Route> {
-    let mut routes = Vec::new();
-    if !text.contains("@Controller(") { return routes; }
-    let mut prefix: Option<String> = None;
-    let mut class = String::new();
-    let mut pending: Vec<(String, String)> = Vec::new();
-    for line in text.lines().map(str::trim) {
-        if let Some(rest) = line.strip_prefix("@Controller(") {
-            prefix = Some(first_string(rest).unwrap_or_default());
-            continue;
-        }
-        let declaration = line.strip_prefix("export ").unwrap_or(line);
-        let declaration = declaration.strip_prefix("default ").unwrap_or(declaration);
-        if prefix.is_some()
-            && let Some(rest) = declaration.strip_prefix("class ")
-        {
-            class = rest.chars().take_while(|c| is_identifier(*c)).collect();
-            continue;
-        }
-        let Some(controller) = &prefix else { continue };
-        if let Some((decorator, method)) = NEST_METHODS.iter().find(|(d, _)| line.starts_with(d)) {
-            let path = first_string(&line[decorator.len()..]).unwrap_or_default();
-            pending.push((method.to_string(), join(controller, &path)));
-            continue;
-        }
-        if pending.is_empty() || line.starts_with('@') || line.is_empty() {
-            continue;
-        }
-        let name = line
-            .trim_start_matches("public ")
-            .trim_start_matches("async ")
-            .chars()
-            .take_while(|c| is_identifier(*c))
-            .collect::<String>();
-        for (method, path) in pending.drain(..) {
-            routes.push(Route {
-                method,
-                path,
-                handler: format!("{class}.{name}"),
-                file: file.to_string(),
-                source: "scan".to_string(),
-            });
-        }
-    }
-    routes
+/// Method decorators in a file, for the style proposal. The proposal only
+/// counts them. `typescript.rs` reads them.
+pub(super) fn nest_methods(text: &str) -> usize {
+    NEST_METHODS.iter().map(|(d, _)| text.matches(d).count()).sum()
+}
+
+pub(super) fn is_next_handler(project: &Project, file: &str) -> bool {
+    let Some(rest) = project.package_of(file).filter(|p| p.next).and_then(|p| p.relative(file)) else { return false };
+    let rest = rest.strip_prefix("src/").unwrap_or(rest);
+    rest.strip_prefix("app/")
+        .map(|inside| inside.rsplit('/').next().unwrap_or(inside))
+        .is_some_and(|name| name.split('.').next() == Some("route"))
 }
 
 /// Next.js App Router handlers: `app/**/route.ts` exporting `GET`, `POST`, …
@@ -100,17 +65,21 @@ fn next_handlers(project: &Project, file: &str, text: &str) -> Vec<Route> {
     let path = if path.is_empty() { "/".to_string() } else { path };
     HTTP_METHODS
         .iter()
-        .filter(|m| {
-            ["export async function ", "export function ", "export const "]
-                .iter()
-                .any(|k| text.contains(&format!("{k}{m}")))
-        })
-        .map(|m| Route {
-            method: m.to_string(),
-            path: path.clone(),
-            handler: format!("{file}#{m}"),
-            file: file.to_string(),
-            source: "scan".to_string(),
+        .filter_map(|m| {
+            let prefixes = ["export async function ", "export function ", "export const "].map(|p| format!("{p}{m}"));
+            let line = text.lines().position(|l| prefixes.iter().any(|p| l.trim().strip_prefix(p)
+                .is_some_and(|tail| !tail.starts_with(is_identifier))))?;
+            Some(Route {
+                line: Some(line + 1),
+                protocol: None,
+                method: m.to_string(),
+                path: path.clone(),
+                handler: format!("{file}#{m}"),
+                file: file.to_string(),
+                source: "scan".to_string(),
+                access: Default::default(),
+                mount_hint: false,
+            })
         })
         .collect()
 }
@@ -146,11 +115,24 @@ pub fn client_calls(file: &str, text: &str) -> Vec<ClientCall> {
 /// Links each call to the route it requests.
 pub fn resolve_calls(calls: &mut [ClientCall], routes: &[Route]) {
     for call in calls {
-        call.route = routes
-            .iter()
-            .filter(|r| (r.method == call.method || r.method == "ALL") && path_matches(&r.path, &call.path))
-            .min_by_key(|r| r.path.matches(':').count())
-            .map(Route::key);
+        let mut best = None;
+        let mut score = usize::MAX;
+        let mut ambiguous = false;
+        for route in routes.iter().filter(|r| {
+            r.http_target()
+                && (r.method == call.method || r.method == "ALL")
+                && path_matches(&r.path, &call.path)
+        }) {
+            let specificity = route.path.matches(':').count();
+            if specificity < score {
+                best = Some(route);
+                score = specificity;
+                ambiguous = false;
+            } else if specificity == score && best.is_some_and(|r| r.file != route.file) {
+                ambiguous = true;
+            }
+        }
+        call.route = best.filter(|_| !ambiguous).map(Route::key);
     }
 }
 
@@ -180,20 +162,13 @@ fn call_end(text: &str, from: usize) -> usize {
     text.len()
 }
 
-fn first_string(arguments: &str) -> Option<String> {
-    let close = arguments.find(')').unwrap_or(arguments.len());
-    let quote = arguments.find(['\'', '"', '`']).filter(|q| *q < close)?;
-    string_at(arguments, quote).map(|(s, _)| s.to_string())
-}
-
-fn join(prefix: &str, path: &str) -> String {
-    let segments: Vec<&str> = prefix.split('/').chain(path.split('/')).filter(|s| !s.is_empty()).collect();
-    format!("/{}", segments.join("/"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nest(file: &str, text: &str) -> Vec<Route> {
+        super::super::typescript::nest_routes(file, text)
+    }
 
     #[test]
     fn reads_nest_controllers() {
@@ -204,7 +179,7 @@ mod tests {
 
     #[test]
     fn resolves_the_first_most_specific_route() {
-        let routes = nest("a.ts", "@Controller('users')\n@Get(':id')\nbyId() {}\n@All('me')\nme() {}\n@Get('me')\ngetMe() {}");
+        let routes = nest("a.ts", "@Controller('users')\nclass Users {\n@Get(':id')\nbyId() {}\n@All('me')\nme() {}\n@Get('me')\ngetMe() {}\n}");
         let mut calls = client_calls("b.ts", "fetch('/users/me'); fetch('/users/1');\nfetch('other');\nfetch('/missing')");
         resolve_calls(&mut calls, &routes);
         assert_eq!(calls[0].route.as_deref(), Some("ALL /users/me"));

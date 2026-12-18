@@ -39,6 +39,15 @@ export function resolveCli(extensionPath: string, host: Host = local) {
     return bundledCli(extensionPath, host) ?? executable(host);
 }
 
+/** Keep the map protocol paired with the extension, independently of the global agent hooks. */
+export function resolveMapCli(extensionPath: string, development: boolean, host: Host = local) {
+    if (development) {
+        const debug = path.resolve(extensionPath, "..", "target", "debug", executable(host));
+        if (host.exists(debug)) return debug;
+    }
+    return bundledCli(extensionPath, host) ?? resolveCli(extensionPath, host);
+}
+
 /** Windows has a dedicated installer. macOS and Linux install the bundled binary directly. */
 export function bundledInstaller(extensionPath: string, host: Host = local): { kind: "windows" | "unix"; file: string } | undefined {
     if (host.platform !== "win32" && host.platform !== "darwin" && host.platform !== "linux") return;

@@ -276,6 +276,145 @@ const tests = {
         await shows(file, undefined);
         assert.equal(fs.existsSync(file), false);
     },
+    async "Project Map: a native module opens its source in the trusted workspace"() {
+        assert.ok(vscode.workspace.isTrusted);
+        const dir = path.join(root, "map-fixture");
+        fs.mkdirSync(dir);
+        const file = path.join(dir, "main.dart");
+        fs.writeFileSync(file, "void main() {}\n");
+        const panel = await vscode.commands.executeCommand("owlr.showMap");
+        await until(() => panel.header?.setup);
+        assert.equal(panel.model, undefined);
+        fs.mkdirSync(path.join(root, ".owlr"), { recursive: true });
+        fs.writeFileSync(path.join(root, ".owlr/project.json"),
+            JSON.stringify({ version: 1, assisted: { version: 1, components: [], httpClients: [] } }));
+        await until(() => panel.model?.files?.["map-fixture/main.dart"] === "map-fixture");
+        assert.ok(panel.model.symbols["map-fixture/main.dart"].some(s => s.name === "main"));
+        await vscode.commands.executeCommand("owlr.revealInMap", vscode.Uri.file(file));
+        await until(() => panel.scene?.navigation?.reveal === "file:map-fixture/main.dart");
+        assert.equal(path.relative(await fs.promises.realpath(root), panel.root), "");
+        // The host runs with automatic snapshots off. Changing views should
+        // reuse the manual scan, while Refresh should see a new file.
+        fs.writeFileSync(path.join(root, "extra.py"), "pass\n");
+        await panel.receive({ type: "view", view: "api" });
+        assert.equal(panel.model.files["extra.py"], undefined);
+        await panel.receive({ type: "refresh", root: panel.root });
+        await until(() => panel.model?.files?.["extra.py"] === "(root)");
+        await panel.receive({ type: "view", view: "architecture" });
+        await panel.receive({ type: "open", module: "map-fixture", root: panel.root });
+        const expected = await fs.promises.realpath(file);
+        await until(() => {
+            const uri = vscode.window.activeTextEditor?.document.uri;
+            return uri?.scheme === "file" && path.relative(expected, uri.fsPath) === "";
+        });
+        assert.equal(fs.readFileSync(file, "utf8"), "void main() {}\n");
+    },
+    async "Project Map: Live Impact keeps session reads separate from a confirmed task"() {
+        const { hook, file } = project("value.py", "n = 1\n");
+        const caller = project("caller.py", "from value import n\n");
+        const read = (file_path, turn_id) => hook("impact", { hook_event_name: "PostToolUse", tool_name: "Read",
+            tool_use_id: "read-" + ++calls, tool_input: { file_path }, tool_response: {}, turn_id });
+        await read(file);
+        await read(caller.file);
+        await read(caller.file, "update");
+        fs.writeFileSync(file, "n = 2\n");
+        await hook("impact", { hook_event_name: "PostToolUse", tool_name: "Edit", tool_use_id: "edit-value",
+            turn_id: "update", tool_input: { file_path: file, old_string: "1", new_string: "2" },
+            tool_response: { structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-n = 1", "+n = 2"] }] } });
+        const panel = await vscode.commands.executeCommand("owlr.showMap");
+        const task = id => panel.source.impacts.snapshot().find(t => t.id === id);
+        await until(() => task("impact/update")?.files.some(f => f.write === "edited"));
+        const session = task("session:claude-code/impact");
+        assert.deepEqual(session.files.map(f => [f.file, f.op]), [["caller.py", "read"], ["value.py", "read"]]);
+        assert.ok(session.files.every(f => !f.write));
+        assert.deepEqual(task("impact/update").files.map(f => [f.file, f.op]), [["value.py", "edited"], ["caller.py", "read"]]);
+        const impacts = panel.source.impacts;
+        const report = selection => impacts.report(panel.root, selection, panel.explorer, panel.scene);
+        // A verification read without a turn arrives after the confirmed edit.
+        await read(file);
+        await until(() => panel.scene && impacts.snapshot()[0].id === session.id);
+        const latest = report("prompt:Claude Code");
+        assert.equal(latest.selected, "impact/update");
+        assert.equal(latest.rows[0].kind, "edited");
+        const chat = latest.options.find(o => o.id === latest.selected).chat;
+        assert.ok(latest.chats.some(c => c.id === chat));
+        assert.equal(report("agent:Claude Code").chat, chat);
+        fs.writeFileSync(caller.file, "from value import n as result\n");
+        await hook("impact", { hook_event_name: "PostToolUse", tool_name: "Edit", tool_use_id: "edit-caller",
+            turn_id: "rename", tool_input: { file_path: caller.file, old_string: "n", new_string: "n as result" },
+            tool_response: { structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1,
+                lines: ["-from value import n", "+from value import n as result"] }] } });
+        await until(() => task("impact/rename")?.files.some(f => f.write === "edited"));
+        assert.equal(report("prompt:Claude Code").selected, "impact/rename");
+        const entire = report("agent:Claude Code");
+        assert.equal(entire.chat, chat);
+        assert.equal(entire.selected, undefined);
+        assert.deepEqual(entire.rows, report(chat).rows);
+        assert.deepEqual(report(chat).rows.filter(r => r.kind === "edited").map(r => r.file), ["caller.py", "value.py"]);
+        assert.equal(report("impact/update").rows.find(r => r.file === "caller.py").kind, "read");
+    },
+    async "Project Map: Live Impact records every agent with Follow off and unsaved changes"() {
+        const { hook, file } = project("parallel.py", "n = 1\n");
+        const shared = project("shared.py", "a = 2\n");
+        const panel = await vscode.commands.executeCommand("owlr.showMap");
+        const impacts = panel.source.impacts;
+        const codex = event => owlr(["hook", "--agent", "codex", "--editor"], [{ session_id: "other", cwd: root, ...event }]);
+        const ops = id => impacts.snapshot().find(t => t.id === id)?.files.map(f => [f.file, f.write ?? f.op]);
+        const doc = await vscode.workspace.openTextDocument(shared.file);
+        const unsaved = new vscode.WorkspaceEdit();
+        unsaved.insert(doc.uri, new vscode.Position(0, 0), "# mine\n");
+        await vscode.workspace.applyEdit(unsaved);
+        assert.ok(doc.isDirty);
+        await toggle();
+        try {
+            await codex({ hook_event_name: "SessionStart" });
+            await until(() => [...impacts.sessions.values()].some(s => s.agent === "Codex"));
+            fs.writeFileSync(file, "n = 2\n");
+            fs.writeFileSync(shared.file, "a = 3\n");
+            await Promise.all([
+                hook("parallel", { hook_event_name: "PostToolUse", tool_name: "Edit", tool_use_id: "edit-n", turn_id: "now",
+                    tool_input: { file_path: file, old_string: "1", new_string: "2" },
+                    tool_response: { structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-n = 1", "+n = 2"] }] } }),
+                codex({ hook_event_name: "PostToolUse", tool_name: "apply_patch", tool_use_id: "edit-a", turn_id: "now", tool_response: {},
+                    tool_input: { command: "*** Begin Patch\n*** Update File: shared.py\n@@\n-a = 2\n+a = 3\n*** End Patch" } })
+            ]);
+            await until(() => ops("parallel/now") && ops("other/now"));
+            assert.deepEqual([ops("parallel/now"), ops("other/now")], [[["parallel.py", "edited"]], [["shared.py", "edited"]]]);
+            assert.equal([...impacts.sessions.values()].some(s => s.agent === "Codex"), false);
+            await sleep(500);
+            const open = vscode.window.tabGroups.all.flatMap(g => g.tabs).map(t => t.input?.uri?.fsPath);
+            assert.equal(open.includes(file), false, "Follow off opens nothing");
+            assert.equal(doc.getText(), "# mine\na = 2\n");
+        } finally {
+            await toggle();
+            await vscode.window.showTextDocument(doc);
+            await vscode.commands.executeCommand("workbench.action.files.revert");
+        }
+    },
+    async "Project Map: followed files open on the right and the map stays on screen"() {
+        const { file, claude, hook } = project("beside.txt", "one\ntwo\n");
+        await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+        const map = await vscode.commands.executeCommand("owlr.showMap");
+        await until(() => map.column === 1 && map.panel.active);
+        assert.equal(vscode.window.tabGroups.all.length, 1);
+        const right = () => vscode.window.tabGroups.all.find(g => g.viewColumn === 2)?.tabs.some(t => t.input?.uri?.fsPath === file);
+        const id = await claude("beside", "Edit", { old_string: "two", new_string: "2" });
+        await shows(file, "one\n2\n");
+        assert.ok(right());
+        assert.equal(map.column, 1);
+        fs.writeFileSync(file, "one\n2\n");
+        await hook("beside", { hook_event_name: "PostToolUse", tool_name: "Edit", tool_use_id: id,
+            tool_input: { file_path: file, old_string: "two", new_string: "2" },
+            tool_response: { structuredPatch: [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 2, lines: [" one", "-two", "+2"] }] } });
+        await shows(file, undefined);
+        // A second file joins the first one instead of splitting again.
+        const next = project("next.txt", "n\n");
+        await hook("beside", { hook_event_name: "PostToolUse", tool_name: "Read", tool_use_id: "read-next", tool_input: { file_path: next.file }, tool_response: {} });
+        await until(() => vscode.window.visibleTextEditors.some(e => e.document.uri.fsPath === next.file && e.viewColumn === 2));
+        assert.ok(right());
+        assert.equal(map.column, 1);
+        assert.equal(vscode.window.tabGroups.all.length, 2);
+    },
     async "Codex: end-of-file markers and unified diffs are shown"() {
         for (const [name, diff] of [["eof", "@@\n-same\n+new\n*** End of File\n"],
             ["unified", "--- a/x\n+++ b/x\n@@ -3 +3 @@\n-same\n+new\n"]]) {

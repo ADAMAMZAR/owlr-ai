@@ -22,7 +22,7 @@ pub fn is_schema_file(file: &str) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Kind {
+pub(super) enum Kind {
     Word,
     Quoted,
     Text,
@@ -30,31 +30,42 @@ enum Kind {
 }
 
 #[derive(Debug, Clone)]
-struct Token {
-    text: String,
+pub(super) struct Token {
+    pub text: String,
     kind: Kind,
+    pub line: usize,
 }
 
 impl Token {
-    fn is(&self, keyword: &str) -> bool {
+    pub fn is(&self, keyword: &str) -> bool {
         self.kind == Kind::Word && self.text.eq_ignore_ascii_case(keyword)
     }
 
-    fn is_punct(&self, punct: &str) -> bool {
+    pub fn is_punct(&self, punct: &str) -> bool {
         self.kind == Kind::Punct && self.text == punct
     }
 }
 
-fn tokenize(sql: &str) -> Vec<Token> {
-    let without_comments: String =
-        sql.lines().map(|line| line.split("--").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
-    let chars: Vec<char> = without_comments.chars().collect();
+pub(super) fn tokenize(sql: &str) -> Vec<Token> {
+    let chars: Vec<char> = sql.chars().collect();
     let mut tokens = Vec::new();
-    let mut i = 0;
+    let (mut i, mut counted, mut line) = (0, 0, 1);
     while i < chars.len() {
         let c = chars[i];
-        if c.is_whitespace() {
+        line += chars[counted..i].iter().filter(|&&c| c == '\n').count();
+        counted = i;
+        if c == '-' && chars.get(i + 1) == Some(&'-') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c.is_whitespace() {
             i += 1;
+        } else if c == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i < chars.len() && !(chars[i] == '*' && chars.get(i + 1) == Some(&'/')) {
+                i += 1;
+            }
+            i += 2;
         } else if matches!(c, '"' | '`' | '\'') || (c == '[' && chars.get(i + 1) != Some(&']')) {
             let close = if c == '[' { ']' } else { c };
             let start = i + 1;
@@ -63,16 +74,16 @@ fn tokenize(sql: &str) -> Vec<Token> {
                 i += 1;
             }
             let kind = if c == '\'' { Kind::Text } else { Kind::Quoted };
-            tokens.push(Token { text: chars[start..i.min(chars.len())].iter().collect(), kind });
+            tokens.push(Token { text: chars[start..i.min(chars.len())].iter().collect(), kind, line });
             i += 1;
         } else if c.is_alphanumeric() || c == '_' || c == '$' {
             let start = i;
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$') {
                 i += 1;
             }
-            tokens.push(Token { text: chars[start..i].iter().collect(), kind: Kind::Word });
+            tokens.push(Token { text: chars[start..i].iter().collect(), kind: Kind::Word, line });
         } else {
-            tokens.push(Token { text: c.to_string(), kind: Kind::Punct });
+            tokens.push(Token { text: c.to_string(), kind: Kind::Punct, line });
             i += 1;
         }
     }
@@ -94,17 +105,30 @@ impl Replay {
             cursor.eat("TEMPORARY");
             cursor.eat("TEMP");
             cursor.eat("UNLOGGED");
+            let unique = cursor.eat("UNIQUE");
             if cursor.eat("TABLE") {
                 cursor.eat_all(&["IF", "NOT", "EXISTS"]);
                 let Some(name) = cursor.name() else { return };
                 if cursor.peek_punct("(") {
                     let body = cursor.group();
-                    let mut table = Table { columns: Vec::new(), source: "sql".to_string(), file: file.to_string() };
+                    let mut table = Table { source: "sql".to_string(), file: file.to_string(), line: t[0].line, ..Table::default() };
                     for definition in split_top_level(body) {
                         self.definition(&name, definition, &mut table);
                     }
                     self.tables.insert(name, table);
                 }
+            } else if cursor.eat("INDEX") {
+                // A partial index does not make its columns unique.
+                let Some(on) = t.iter().position(|t| t.is("ON")) else { return };
+                cursor.i = on + 1;
+                cursor.eat("ONLY");
+                let Some(table) = cursor.name().and_then(|name| self.tables.get_mut(&name)) else { return };
+                if cursor.eat("USING") {
+                    cursor.name();
+                }
+                let partial = t.iter().any(|t| t.is("WHERE"));
+                let Some(columns) = key(cursor.group()) else { return };
+                if unique && !partial { &mut table.unique } else { &mut table.indexes }.push(columns);
             } else if cursor.eat("TYPE") {
                 let Some(name) = cursor.name() else { return };
                 if cursor.eat("AS") && cursor.eat("ENUM") {
@@ -156,9 +180,11 @@ impl Replay {
             .any(|k| first.is(k))
         {
             self.foreign_key(table_name, t);
+            constraint(table, t);
             return;
         }
         if let Some(column) = column(t) {
+            column_keys(table, &column.name, t);
             self.inline_reference(table_name, &column.name, t);
             table.columns.push(column);
         }
@@ -169,15 +195,19 @@ impl Replay {
         if cursor.eat("ADD") {
             if cursor.peek_any(&["CONSTRAINT", "PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "EXCLUDE"]) {
                 self.foreign_key(table, &t[cursor.i..]);
+                if let Some(entry) = self.tables.get_mut(table) {
+                    constraint(entry, &t[cursor.i..]);
+                }
                 return;
             }
             cursor.eat("COLUMN");
             cursor.eat_all(&["IF", "NOT", "EXISTS"]);
             if let Some(column) = column(&t[cursor.i..]) {
                 self.inline_reference(table, &column.name, &t[cursor.i..]);
-                let columns = &mut self.tables.entry(table.to_string()).or_default().columns;
-                columns.retain(|c| c.name != column.name);
-                columns.push(column);
+                let entry = self.tables.entry(table.to_string()).or_default();
+                column_keys(entry, &column.name, &t[cursor.i..]);
+                entry.columns.retain(|c| c.name != column.name);
+                entry.columns.push(column);
             }
         } else if cursor.eat("DROP") {
             if cursor.peek_any(&["CONSTRAINT"]) {
@@ -189,6 +219,9 @@ impl Replay {
                 && let Some(entry) = self.tables.get_mut(table)
             {
                 entry.columns.retain(|c| c.name != name);
+                entry.primary.retain(|c| *c != name);
+                entry.unique.retain(|key| !key.contains(&name));
+                entry.indexes.retain(|key| !key.contains(&name));
                 let key = format!("{table}.{name}");
                 self.relations.retain(|r| r.from != key);
             }
@@ -197,7 +230,15 @@ impl Replay {
                 if let Some(new_name) = cursor.name()
                     && let Some(entry) = self.tables.remove(table)
                 {
+                    for relation in &mut self.relations {
+                        for end in [&mut relation.from, &mut relation.to] {
+                            if let Some(column) = end.strip_prefix(table).and_then(|rest| rest.strip_prefix('.')) {
+                                *end = format!("{new_name}.{column}");
+                            }
+                        }
+                    }
                     self.tables.insert(new_name, entry);
+                    self.relations.sort();
                 }
                 return;
             }
@@ -209,6 +250,11 @@ impl Replay {
             if let Some(entry) = self.tables.get_mut(table) {
                 for column in entry.columns.iter_mut().filter(|c| c.name == from) {
                     column.name.clone_from(&to);
+                }
+                for column in entry.primary.iter_mut().chain(entry.unique.iter_mut().chain(&mut entry.indexes).flatten()) {
+                    if *column == from {
+                        column.clone_from(&to);
+                    }
                 }
             }
             let (old, new) = (format!("{table}.{from}"), format!("{table}.{to}"));
@@ -280,7 +326,36 @@ fn column(t: &[Token]) -> Option<Column> {
     let rest = &t[1..];
     let primary = rest.windows(2).any(|w| w[0].is("PRIMARY") && w[1].is("KEY"));
     let not_null = rest.windows(2).any(|w| w[0].is("NOT") && w[1].is("NULL"));
-    Some(Column { name, ty: type_text(rest), optional: !(primary || not_null) })
+    Some(Column { name, ty: type_text(rest), optional: !(primary || not_null), line: t[0].line, ..Column::default() })
+}
+
+/// `PRIMARY KEY` or `UNIQUE` written next to a column.
+fn column_keys(table: &mut Table, name: &str, t: &[Token]) {
+    if t.windows(2).any(|w| w[0].is("PRIMARY") && w[1].is("KEY")) {
+        table.primary = vec![name.to_string()];
+    } else if t.iter().any(|t| t.is("UNIQUE")) {
+        table.unique.push(vec![name.to_string()]);
+    }
+}
+
+/// `[CONSTRAINT x] PRIMARY KEY (a, b)` or `UNIQUE (a, b)`.
+fn constraint(table: &mut Table, t: &[Token]) {
+    let Some(at) = t.iter().position(|t| t.is("PRIMARY") || t.is("UNIQUE")) else { return };
+    let Some(open) = t[at..].iter().position(|t| t.is_punct("(")) else { return };
+    let Some(columns) = key(Cursor { t, i: at + open }.group()) else { return };
+    if t[at].is("PRIMARY") { table.primary = columns } else { table.unique.push(columns) }
+}
+
+/// The columns of a key. An index on an expression is not a column key.
+fn key(t: &[Token]) -> Option<Vec<String>> {
+    let columns = split_top_level(t)
+        .into_iter()
+        .map(|part| match part {
+            [name, rest @ ..] if name.kind != Kind::Punct && !rest.iter().any(|t| t.is_punct("(")) => Some(name.text.clone()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!columns.is_empty()).then_some(columns)
 }
 
 /// The column type: every token up to the first constraint keyword.
@@ -341,13 +416,13 @@ fn split_top_level(t: &[Token]) -> Vec<&[Token]> {
     parts.into_iter().filter(|p| !p.is_empty()).collect()
 }
 
-struct Cursor<'a> {
-    t: &'a [Token],
-    i: usize,
+pub(super) struct Cursor<'a> {
+    pub t: &'a [Token],
+    pub i: usize,
 }
 
 impl<'a> Cursor<'a> {
-    fn eat(&mut self, keyword: &str) -> bool {
+    pub fn eat(&mut self, keyword: &str) -> bool {
         let found = self.t.get(self.i).is_some_and(|t| t.is(keyword));
         if found {
             self.i += 1;
@@ -355,7 +430,7 @@ impl<'a> Cursor<'a> {
         found
     }
 
-    fn eat_all(&mut self, keywords: &[&str]) {
+    pub fn eat_all(&mut self, keywords: &[&str]) {
         let matches = keywords.iter().enumerate().all(|(k, word)| self.t.get(self.i + k).is_some_and(|t| t.is(word)));
         if matches {
             self.i += keywords.len();
@@ -370,7 +445,7 @@ impl<'a> Cursor<'a> {
         found
     }
 
-    fn peek_punct(&self, punct: &str) -> bool {
+    pub fn peek_punct(&self, punct: &str) -> bool {
         self.t.get(self.i).is_some_and(|t| t.is_punct(punct))
     }
 
@@ -379,7 +454,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// A possibly schema-qualified name; returns its last part.
-    fn name(&mut self) -> Option<String> {
+    pub fn name(&mut self) -> Option<String> {
         loop {
             let token = self.t.get(self.i).filter(|t| matches!(t.kind, Kind::Word | Kind::Quoted))?;
             self.i += 1;
@@ -390,7 +465,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// The tokens inside the parenthesized group at the cursor.
-    fn group(&mut self) -> &'a [Token] {
+    pub fn group(&mut self) -> &'a [Token] {
         if !self.peek_punct("(") {
             return &[];
         }
@@ -470,9 +545,86 @@ ALTER TYPE "Role" ADD VALUE 'C';"#,
     }
 
     #[test]
+    fn keys_follow_migrations() {
+        let mut replay = Replay::default();
+        replay.apply(
+            "m/0001.sql",
+            r#"CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT UNIQUE, login TEXT);
+CREATE TABLE user_tags (user_id INT NOT NULL REFERENCES users(id), tag INT, PRIMARY KEY (user_id, tag));
+CREATE UNIQUE INDEX "login_key" ON "users"("login");
+CREATE UNIQUE INDEX active ON users (tag) WHERE active;
+CREATE UNIQUE INDEX folded ON users (lower(email));"#,
+        );
+        assert_eq!(replay.tables["users"].primary, ["id"]);
+        assert_eq!(replay.tables["users"].unique, [["email"], ["login"]]);
+        assert_eq!(replay.tables["users"].indexes, [["tag"]]);
+        assert_eq!(replay.tables["user_tags"].primary, ["user_id", "tag"]);
+        replay.apply(
+            "m/0002.sql",
+            "ALTER TABLE user_tags RENAME COLUMN tag TO tag_id; ALTER TABLE users DROP COLUMN login; ALTER TABLE users RENAME TO people;",
+        );
+        assert_eq!(replay.tables["user_tags"].primary, ["user_id", "tag_id"]);
+        assert_eq!(replay.tables["people"].unique, [["email"]]);
+        assert_eq!(replay.relations[0].to, "people.id");
+    }
+
+    #[test]
     fn recognizes_schema_files() {
         assert!(is_schema_file("apps/api/prisma/migrations/0001_init/migration.sql"));
         assert!(is_schema_file("db/schema.sql"));
         assert!(!is_schema_file("scripts/seed.sql"));
+    }
+
+    #[test]
+    fn double_dash_inside_string_literal_does_not_corrupt_following_statements() {
+        let mut replay = Replay::default();
+        replay.apply(
+            "m/0001/migration.sql",
+            r#"
+CREATE TABLE "Setting" (
+    "id" INT PRIMARY KEY,
+    "placeholder" TEXT NOT NULL DEFAULT '--', -- ignore 'unclosed
+    "label" TEXT NOT NULL
+);
+/* -- keep counting lines */
+CREATE TABLE "Audit" ("id" INT PRIMARY KEY);
+"#,
+        );
+        assert_eq!(
+            columns(&replay, "Setting"),
+            [
+                ("id".into(), "INT".into(), false),
+                ("placeholder".into(), "TEXT".into(), false),
+                ("label".into(), "TEXT".into(), false),
+            ]
+        );
+        assert_eq!(replay.tables["Audit"].line, 8);
+    }
+
+    #[test]
+    fn table_rename_updates_existing_relations() {
+        let mut replay = Replay::default();
+        replay.apply(
+            "m/0001/migration.sql",
+            r#"
+CREATE TABLE "Org" ("id" INT PRIMARY KEY);
+CREATE TABLE "User" ("id" INT PRIMARY KEY, "org_id" INT REFERENCES "Org"("id"));
+CREATE TABLE "Post" ("id" INT PRIMARY KEY, "author_id" INT REFERENCES "User"("id") ON DELETE CASCADE);
+"#,
+        );
+        replay.apply("m/0002/migration.sql", r#"ALTER TABLE "User" RENAME TO "Account";"#);
+        assert!(!replay.tables.contains_key("User"));
+        assert!(replay.tables.contains_key("Account"));
+        assert_eq!(
+            replay.relations,
+            [
+                Relation { from: "Account.org_id".into(), to: "Org.id".into(), on_delete: None },
+                Relation {
+                    from: "Post.author_id".into(),
+                    to: "Account.id".into(),
+                    on_delete: Some("Cascade".into()),
+                },
+            ]
+        );
     }
 }
