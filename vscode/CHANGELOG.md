@@ -2,7 +2,16 @@
 
 ## Unreleased
 
-- Project Map correctly reads Prisma relation fields and delete actions when a quoted relation name contains argument-like text.
+## 0.1.29 - 2026-12-18
+
+### Fixed
+
+- Project Map now links Prisma foreign keys to the correct columns and shows
+  the declared delete action even when a relation name contains text such
+  as `references:` or `onDelete:`.
+
+Platform packages include Owlr CLI 0.1.8. If you use the universal extension,
+update your separately installed CLI to 0.1.8 to get this fix.
 
 ## 0.1.28 - 2026-12-18
 
