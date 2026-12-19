@@ -19,6 +19,7 @@
 - Owlr automatically removes verified scan conversations from local
   Antigravity history when using `agy`. The scan reports any uncertainty
   about cleanup.
+- Playback status-bar controls (typing speed, pause/resume and skip) now expose descriptive screen reader labels that update with the current speed and pause state.
 
 ## 0.1.30 - 2026-12-19
 

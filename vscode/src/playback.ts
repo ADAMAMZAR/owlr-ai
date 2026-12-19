@@ -183,6 +183,9 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
         }
         this.speedButton.text = `$(dashboard) ${this.speedLabel}`;
         this.pauseButton.text = this.session.paused ? "$(play) Resume" : "$(debug-pause) Pause";
+        this.speedButton.accessibilityInformation = { label: `Owlr typing speed: ${this.timing.speed === "auto" ? "automatic" : `${this.timing.speed} characters per second`}. Activate to change the typing speed.` };
+        this.pauseButton.accessibilityInformation = { label: this.session.paused ? "Owlr playback is paused. Activate to resume." : "Owlr playback is playing. Activate to pause." };
+        this.skipButton.accessibilityInformation = { label: "Owlr playback. Activate to skip to the result." };
         this.speedButton.show(); this.pauseButton.show(); this.skipButton.show();
     }
     private paintCursor() {
