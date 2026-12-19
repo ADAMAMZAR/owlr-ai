@@ -88,9 +88,16 @@ fn architecture(model: &Model) -> String {
 
 fn data(model: &Model) -> String {
     // Table names are entity names when they are plain identifiers, as
-    // schema names almost always are.
+    // schema names almost always are. A plain name that starts with the
+    // id() prefix is encoded too: id() output always starts with `n_`,
+    // so encoded names can never collide with a passed-through name, and
+    // a real table called e.g. `n_order_2ditems` stays distinct from the
+    // encoding of `order-items`. The same closure names declarations
+    // and both ends of every relationship.
     let entity = |name: &str| -> String {
-        if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { name.to_string() } else { id(name) }
+        let plain = !name.starts_with("n_")
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if plain { name.to_string() } else { id(name) }
     };
     let mut out = String::from("erDiagram
 ");
