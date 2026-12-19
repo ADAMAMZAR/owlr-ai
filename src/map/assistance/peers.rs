@@ -76,14 +76,12 @@ pub(super) fn prepare(root: &Path, context: Option<&str>, incremental: bool) -> 
 }
 
 fn describe(root: &Path, plan: &Plan) -> Value {
-    let agents: Vec<_> = ["codex", "claude-code"]
-        .into_iter()
-        .filter(|id| map_agent::executable(root, id).is_some())
-        .collect();
+    let available = map_agent::available(&[root]);
     let pages = || std::iter::once(&plan.choices).chain(plan.rest.iter().map(|(c, _)| c));
     let count = |f: fn(&super::Candidates) -> usize| pages().map(f).sum::<usize>();
     let prompt = std::iter::once(plan.prompt.as_str()).chain(plan.rest.iter().map(|(_, p)| p.as_str())).collect::<Vec<_>>().join("\n\n");
-    json!({"version":2, "id":plan.id, "agents":agents, "prompt":prompt, "effort":true,
+    json!({"version":2, "id":plan.id, "agents":available.agents, "agentSources":available.sources,
+        "editorAgents":map_agent::EDITORS, "antigravityDesktop":available.antigravity, "prompt":prompt, "effort":true,
         "notice":review::NOTICE, "maxRounds":review::MAX_ROUNDS * plan.pages(), "guide":review::GUIDE,
         "pages":plan.pages(), "incremental":plan.incremental,
         "context":pages().flat_map(|c| c.tools.iter().map(|t| &t.payload)).collect::<Vec<_>>(),

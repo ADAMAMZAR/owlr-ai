@@ -1,12 +1,18 @@
 import * as vscode from "vscode";
 import { execFile } from "node:child_process";
+import * as path from "node:path";
 import { CodexClient } from "./codex-client";
+import { editorAgent } from "./map-scan-chat";
+import { GeminiDesktop } from "./map-gemini-file";
+import { scanProviders, type Capabilities, type Provider, type Route } from "./map-scan-providers";
+import { runEditorScan, type AskEditor } from "./map-scan-editor";
 import type { Root } from "./map-workspace";
+import type { ScanMode } from "./map-panel";
 import type { ScanUI } from "./map-scan-ui";
+import type { AIReview, ScanHistory } from "./map-scan-history";
 
 export type ScanStatus = "ready" | "required" | "unavailable";
-type Agent = "codex" | "claude-code";
-interface Plan {
+interface Plan extends Capabilities {
     version: 1 | 2 | 3;
     guide?: string;
     maxRounds?: number;
@@ -14,7 +20,6 @@ interface Plan {
     contracts?: number;
     context?: Array<{ tool: string; file: string; evidence: unknown; root?: number }>;
     id: string;
-    agents: Agent[];
     prompt: string;
     directories: number;
     clients: number;
@@ -30,7 +35,6 @@ interface Plan {
     effort?: boolean;
 }
 
-const agentName = { codex: "Codex", "claude-code": "Claude Code" };
 const validModel = (id: string) => /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(id);
 const unavailable = "Check access to .owlr/project.json and update the Owlr CLI to a version with AI-Assisted Scan.";
 
@@ -41,13 +45,29 @@ type Report = (stage: string, current: number, total: number) => void;
 const pagesPerRoot = 32;
 const planBytesPerRoot = 2 * pagesPerRoot * (48 << 10) + (2 << 20);
 
-export function runScanCommand(exe: string, root: string, args: string[], report?: Report): Promise<unknown> {
+export function runScanCommand(exe: string, root: string, args: string[], report?: Report,
+    ask?: AskEditor, binary?: string): Promise<unknown> {
+    let tail = "";
+    const progress = (chunk: string) => {
+        if (!report) return;
+        const lines = (tail + chunk).split(/\r?\n/);
+        tail = lines.pop()!.slice(-100);
+        for (const line of lines) {
+            const event = /^owlr-scan (inventory|contracts|agent|review|validate|save) (\d{1,2}) (\d{1,2})$/.exec(line);
+            if (event) report(event[1], Number(event[2]), Number(event[3]));
+        }
+    };
+    if (ask) return runEditorScan(exe, ["map", root, ...args], 4 * 3600000, ask, progress);
     return new Promise((resolve, reject) => {
         const count = Math.min(64, 1 + args.filter(arg => arg === "--peer").length);
         const preview = args[0] === "--assist-plan" || args[0] === "--workspace-plan";
         const maxBuffer = preview ? (1 << 20) + planBytesPerRoot * count : (512 << 10) + (256 << 10) * count;
         const timeout = args[0] === "--scan-status" ? 10000 : 240000 * count + (args[0].endsWith("assist") ? 4 * 3600000 : 0);
-        const child = execFile(exe, ["map", root, ...args], { windowsHide: true, timeout, maxBuffer }, (error, stdout, stderr) => {
+        // Make the official extension's native executable discoverable to this
+        // scan only. Rust still checks it against every repository in the plan.
+        const env = binary ? { ...process.env, PATH: path.dirname(binary) + path.delimiter + (process.env.PATH ?? "") } : undefined;
+        const child = execFile(exe, ["map", root, ...args], { windowsHide: true, timeout, maxBuffer, env }, (error, stdout, stderr) => {
+            if (/^owlr-scan antigravity-history /m.test(stderr)) report?.("antigravity-history", 0, 0);
             const reason = stderr.replace(/^owlr-scan .*$/gm, "").trim().slice(-360);
             if (preview && error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
                 return reject(new Error("Scan preview exceeds the size limit. Select fewer folders or exclude generated files."));
@@ -55,20 +75,12 @@ export function runScanCommand(exe: string, root: string, args: string[], report
             try { resolve(JSON.parse(stdout)); }
             catch { reject(new Error(unavailable)); }
         });
-        let tail = "";
-        if (report) child.stderr?.on("data", chunk => {
-            const lines = (tail + chunk).split(/\r?\n/);
-            tail = lines.pop()!.slice(-100);
-            for (const line of lines) {
-                const event = /^owlr-scan (inventory|contracts|agent|review|validate|save) (\d{1,2}) (\d{1,2})$/.exec(line);
-                if (event) report(event[1], Number(event[2]), Number(event[3]));
-            }
-        });
+        if (report) child.stderr?.on("data", progress);
     });
 }
 
-async function codexModels() {
-    const client = await CodexClient.open();
+async function codexModels(binary?: string) {
+    const client = await CodexClient.open(binary);
     try {
         const { data } = await client.request<{ data: { id: string; model?: string; hidden?: boolean;
             supportedReasoningEfforts?: { reasoningEffort: string }[] }[] }>(
@@ -82,22 +94,33 @@ async function codexModels() {
     } finally { client.close(); }
 }
 
-async function chooseModel(agent: Agent, ui: ScanUI) {
-    const models = agent === "codex" ? await codexModels().catch(() => new Map<string, string[]>()) :
-        new Map(["haiku", "sonnet", "opus", "claude-sonnet-4-6", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8"]
+async function chooseModel(route: Route, provider: Provider, label: string, ui: ScanUI, agyModels: string[]):
+    Promise<{ id: string; efforts: string[]; chat?: vscode.LanguageModelChat } | undefined> {
+    if (route.kind === "model") {
+        const picked = await ui.pick(route.models.map(chat => ({
+            label: chat.name, description: chat.vendor + " · " + chat.id, chat
+        })), { title: label + " · Choose an editor model" });
+        if (picked) return { id: provider, efforts: [], chat: picked.chat };
+        return;
+    }
+    if (route.kind !== "cli") return { id: provider, efforts: [] };
+    const models = route.agent === "codex" ? await codexModels(route.binary).catch(() => new Map<string, string[]>()) :
+        new Map((route.agent === "gemini" ? ["auto"] : route.agent === "antigravity-cli" ? agyModels :
+            ["haiku", "sonnet", "opus", "claude-sonnet-4-6", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8"])
             .map(id => [id, [] as string[]]));
-    const names = [...models.keys()];
-    if (names.length) {
+    if (models.size) {
         const item = await ui.pick([
-            ...names.map(id => ({ label: id, id })), { label: "Enter another model ID…", id: "" }
-        ], { title: agentName[agent] + " · Choose a model", placeHolder: "Use a model available to your account" });
+            ...[...models.keys()].map(id => ({ label: provider === "gemini" && id === "auto" ? "Default Gemini model" : id, id })),
+            { label: "Enter another model ID…", id: "" }
+        ], { title: label + " · Choose a model", placeHolder: "Use a model available to your account" });
         if (!item) return;
         if (item.id) return { id: item.id, efforts: models.get(item.id) ?? [] };
     }
     const id = await ui.input({
-        title: agentName[agent] + " · Enter a model ID",
-        prompt: "Use an exact model ID supported by your installed CLI.",
-        validateInput: value => validModel(value) ? undefined : "Enter a valid model ID."
+        title: label + " · Enter a model ID",
+        prompt: route.agent === "antigravity-cli" ? "Enter a Gemini model ID from agy models." : "Use an exact model ID supported by your installed CLI.",
+        validateInput: value => validModel(value) && (provider !== "gemini" || value.startsWith("gemini-"))
+            ? undefined : "Enter a valid model ID."
     });
     if (id) return { id, efforts: models.get(id) ?? [] };
 }
@@ -147,10 +170,13 @@ export class ProjectScan {
         return true;
     }
 
-    constructor(private readonly roots: () => Root[], private readonly run: (root: string, args: string[], report?: Report) => Promise<unknown>,
+    constructor(private readonly roots: () => Root[], private readonly run: (root: string, args: string[], report?: Report,
+        ask?: AskEditor, binary?: string) => Promise<unknown>,
         private readonly complete: (root: string, assisted: boolean) => Promise<void>,
         private readonly open: () => ScanUI,
-        private readonly display: (selected: Root[]) => Promise<void>) {}
+        private readonly display: (selected: Root[]) => Promise<void>,
+        private readonly clearMap: (root: string) => void,
+        private readonly history: ScanHistory) {}
 
     private owns(root: string) {
         return vscode.workspace.isTrusted && this.roots().some(r => r.id === root);
@@ -175,19 +201,66 @@ export class ProjectScan {
         return this.states.get(root) === pending ? state : this.status(root);
     }
 
+    private async reset(ui: ScanUI, targets: Root[], valid: () => boolean) {
+        if (!targets.length) return true;
+        const checkFiles = () => {
+            for (const root of targets) {
+                const config = path.join(root.id, ".owlr", "project.json");
+                if (vscode.workspace.textDocuments.some(doc =>
+                    doc.isDirty && doc.uri.scheme === "file" && !path.relative(config, doc.uri.fsPath)))
+                    throw Error("Save or discard your unsaved changes to " + root.name + "/.owlr/project.json before resetting.");
+            }
+        };
+        checkFiles();
+        const peers = targets.slice(1).flatMap(r => ["--peer", r.id]);
+        const plan = await this.run(targets[0].id, ["--reset-plan", ...peers]) as {
+            version?: number; id?: string; repositories?: number
+        };
+        if (!valid()) return false;
+        if (plan?.version !== 1 || typeof plan.id !== "string" || !/^[a-f0-9]{64}$/.test(plan.id)
+            || plan.repositories !== targets.length) throw Error("Update Owlr AI and its CLI to reset the map.");
+        const scope = targets.length === 1 ? targets[0].name : targets.length + " repositories";
+        const confirmed = await ui.confirmReset("Reset Project Map for " + scope + "?",
+            "This removes the saved scan decisions from .owlr/project.json and returns the map to first setup. " +
+            "Manual settings and source files are preserved. No agent will run.\n\n" + targets.map(r => r.id).join("\n"));
+        if (!confirmed || !valid()) return false;
+        checkFiles();
+        for (const r of targets) this.saving.add(r.id);
+        ui.progress("Resetting Project Map", scope);
+        try {
+            const result = await this.run(targets[0].id, ["--reset-map", ...peers, "--plan-id", plan.id]) as {
+                version?: number; initialized?: boolean; repositories?: number
+            };
+            if (result?.version !== 1 || result.initialized !== false || result.repositories !== targets.length)
+                throw Error("Could not verify the map reset.");
+        } finally {
+            for (const r of targets) this.invalidate(r.id);
+        }
+        for (const r of targets) {
+            this.clearMap(r.id);
+            this.changes.delete(r.id);
+        }
+        await this.history.reset(targets.map(r => r.id));
+        return true;
+    }
+
     /** `mode` comes from the map's scan menu. Without it, or when it does not apply, the dialog asks. */
-    async choose(id?: string, mode?: "normal" | "changes" | "full") {
+    async choose(id?: string, mode?: ScanMode) {
         if (!vscode.workspace.isTrusted || this.choosing) return;
         const ui = this.open();
         this.choosing = true;
         let ended = false;
+        let resetting = mode === "reset";
+        let historyNotice = "";
         try {
             const roots = this.roots();
             if (!roots.length || (id && !this.owns(id))) return;
             const selected = roots.length === 1 ? roots : (await ui.pick([
-                { label: "All repositories", description: roots.length + " folders · one joint analysis of callers and services", selected: roots },
+                { label: "All repositories", description: resetting ? "Reset saved maps in all " + roots.length + " folders"
+                    : roots.length + " folders · one joint analysis of callers and services", selected: roots },
                 ...roots.map(root => ({ label: root.name, description: root.id === id ? "Current repository" : undefined, selected: [root] }))
-            ], { title: "Scan Project · Choose scope", placeHolder: "Scan the workspace together or just one repository" }))?.selected;
+            ], resetting ? { title: "Reset Project Map · Choose scope", placeHolder: "Choose which maps to reset" }
+                : { title: "Scan Project · Choose scope", placeHolder: "Scan the workspace together or just one repository" }))?.selected;
             if (!selected?.length) return;
             const valid = () => ui.active && selected.every(r => this.owns(r.id));
             if (!valid()) return;
@@ -195,14 +268,17 @@ export class ProjectScan {
             const title = batch ? selected.length + " repositories" : root.name;
             ui.progress("Checking scan status", title);
             const pending: string[] = [];
+            const ready: Root[] = [];
             for (const r of selected) {
                 this.invalidate(r.id);
                 const status = await this.status(r.id);
                 if (!valid()) return;
                 if (status === "unavailable") throw Error(r.name + " · " + unavailable);
                 if (status === "required") pending.push(r.name);
+                else ready.push(r);
             }
-            const finish = async (assisted: boolean) => {
+            const finish = async (review?: () => AIReview) => {
+                const assisted = !!review;
                 for (const r of selected) this.saving.add(r.id);
                 for (let i = 0; i < selected.length; i += 2) {
                     if (!valid()) return;
@@ -218,28 +294,43 @@ export class ProjectScan {
                 if (!valid()) return;
                 ui.progress(batch ? "Matching workspace calls and handlers" : "Drawing architecture", title);
                 await this.display(selected);
+                await this.history.record(selected.map(r => r.id), review?.());
                 ended = true;
-                ui.end("done", "Scan complete", title + " · " + (assisted ? "Hints updated. Future scans run locally." : "Local analysis only."));
+                ui.end("done", "Scan complete", title + " · " +
+                    (assisted ? "Hints updated. Future scans run locally." : "Local analysis only.") + historyNotice);
             };
-            let incremental = false;
             // A first scan always needs the assisted setup. A batch has no incremental scan.
-            const preset = pending.length || (batch && mode === "changes") ? undefined : mode;
-            if (preset === "normal") return await finish(false);
-            if (preset) incremental = preset === "changes";
-            else if (!pending.length) {
-                const kind = await ui.pick([
-                    { label: "Normal Scan", description: "Local analysis with saved decisions", ai: false, incremental: false },
+            let action = mode;
+            if (!resetting && (pending.length || (batch && mode === "changes"))) action = undefined;
+            if (!action && !pending.length) {
+                const kind = await ui.pick<{ label: string; description: string; mode: ScanMode }>([
+                    { label: "Normal Scan", description: "Local analysis with saved decisions", mode: "normal" },
                     ...(batch ? [] : [{ label: "AI-Assisted Scan of changes…",
-                        description: "Review only what the saved decisions do not cover", ai: true, incremental: true }]),
-                    { label: "Full AI-Assisted Scan…", description: "Review everything and replace assisted hints", ai: true, incremental: false }
+                        description: "Review only what the saved decisions do not cover", mode: "changes" as const }]),
+                    { label: "Full AI-Assisted Scan…", description: "Review everything and replace assisted hints", mode: "full" },
+                    { label: "Reset Project Map…", description: "Remove saved scan decisions and return to first setup", mode: "reset" }
                 ], { title: "Scan Project · " + title });
                 if (!kind || !valid()) return;
-                if (!kind.ai) return await finish(false);
-                incremental = kind.incremental;
+                action = kind.mode;
             }
+            if (action === "normal") return await finish();
+            if (action === "reset") {
+                resetting = true;
+                if (!await this.reset(ui, ready, valid) || !valid()) return;
+                await this.display(selected);
+                ended = true;
+                ui.end("done", ready.length ? "Project map reset" : "No saved map to reset",
+                    title + " · Start an AI-Assisted Scan to build a new map.", "Close");
+                return;
+            }
+            const incremental = action === "changes";
             const scope = incremental ? ["--incremental"] : [];
             const peers = selected.slice(1).flatMap(r => ["--peer", r.id]);
             const report: Report = (stage, current, total) => {
+                if (stage === "antigravity-history") {
+                    historyNotice = "\n\nOwlr could not confirm removal of every scan conversation. Some may remain in Antigravity history.";
+                    return;
+                }
                 const end = Math.min(total, current + Number(stage === "inventory" || stage === "validate"));
                 const name = selected.slice(current - 1, end).map(r => r.name).join(" + ");
                 if (stage === "agent" || stage === "review") {
@@ -253,21 +344,37 @@ export class ProjectScan {
             const plan = await this.run(root.id, [batch ? "--workspace-plan" : "--assist-plan", ...peers, ...scope], report) as Plan;
             if (!valid()) return;
             checkPlan(plan, selected.length);
-            const agents = plan.agents.filter(agent => agent === "codex" || agent === "claude-code");
-            if (!agents.length) throw Error("AI-Assisted Scan requires a supported Codex or Claude Code CLI. Install it and sign in first.");
-            const choice = await ui.pick(agents.map(agent => ({ label: agentName[agent], agent })), {
+            const providers = await scanProviders(plan, roots.map(r => r.id));
+            if (!valid()) return;
+            const choice = await ui.pick(providers, {
                 title: (pending.length ? "First scan · " : "") + "AI-Assisted Scan · " + title,
-                placeHolder: "Choose an agent. You will review the request before it runs."
+                placeHolder: providers.every(item => item.disabled)
+                    ? "No compatible agent found. Check the requirements below and reopen the scan after setup."
+                    : "Choose an agent. You will review the request before it runs."
             });
-            if (!choice || !valid()) return;
-            ui.progress("Loading available models", choice.label);
-            const picked = await chooseModel(choice.agent, ui);
+            if (!choice?.route || choice.disabled || !valid()) return;
+            const { route } = choice;
+            const binary = route.kind === "cli" ? route.binary : undefined;
+            ui.progress("Loading available models", choice.label + " · " + choice.description);
+            let agyModels: string[] = [];
+            if (route.agent === "antigravity-cli") {
+                const result = await this.run(root.id, ["--assist-models", "--agent", route.agent, ...peers])
+                    .catch(() => undefined) as { models?: string[] } | undefined;
+                if (!valid()) return;
+                if (Array.isArray(result?.models)) agyModels = result.models.filter(m =>
+                    typeof m === "string" && m.startsWith("gemini-") && validModel(m));
+            }
+            const picked = await chooseModel(route, choice.provider, choice.label, ui, agyModels);
             if (!picked || !validModel(picked.id) || !valid()) return;
             const model = picked.id;
+            const desktop = route.kind === "desktop" ? new GeminiDesktop(root.id) : undefined;
+            const modelLabel = desktop ? choice.description : picked.chat ? picked.chat.vendor + " · " + picked.chat.id
+                : choice.description + " · " + model;
             let levels = plan.effort ? picked.efforts : [];
-            if (plan.effort && choice.agent === "claude-code" && model.startsWith("claude-")) {
+            if (plan.effort && route.agent === "claude-code" && model.startsWith("claude-")) {
                 ui.progress("Checking reasoning options", model);
-                const info = await this.run(root.id, ["--assist-efforts", "--agent", choice.agent, "--model", model])
+                const info = await this.run(root.id, ["--assist-efforts", "--agent", route.agent, "--model", model,
+                    ...(plan.agentSources ? peers : [])], undefined, undefined, binary)
                     .catch(() => undefined) as { efforts?: string[] } | undefined;
                 if (Array.isArray(info?.efforts)) levels = info.efforts;
             }
@@ -286,8 +393,14 @@ export class ProjectScan {
             const start = "Start AI-Assisted Scan", review = "Review input";
             for (;;) {
                 const action = await ui.message(
-                    "Scan " + title + " with " + choice.label + " (" + model + (effort ? " · " + effort : "") + ")?",
+                    "Scan " + title + " with " + choice.label + " (" + modelLabel + (effort ? " · " + effort : "") + ")?",
                     [
+                        ...(desktop ? [
+                            "Open " + root.name + " in Antigravity Desktop and select Gemini. Owlr opens a prepared message for each request. Press Enter to send it. Owlr cannot switch or verify the model. The app can include extra context. Owlr writes the request and reads the reply in .owlr, then removes both temporary files."
+                        ] : []),
+                        ...(route.agent === "antigravity-cli" ? [
+                            "Owlr sends each request directly to Antigravity with tools denied. Your configured hooks and MCP servers may load. Owlr automatically removes each new scan conversation from Antigravity’s conversation history when it can verify its ID."
+                        ] : []),
                         ...(batch ? [
                             selected.map(r => r.name).join(" · "),
                             ...(pending.length ? ["First setup required for " + pending.join(", ") + "."] : []),
@@ -314,7 +427,11 @@ export class ProjectScan {
                 if (action !== review) return;
                 let preview = { label: "Exact input to the agent", text: plan.prompt };
                 if (plan.version !== 1) {
-                    const item = await ui.pick(reviewItems(plan, selected), {
+                    const items = reviewItems(plan, selected);
+                    if (desktop) items.splice(1, 0, {
+                        label: "Desktop instructions", text: desktop.instructions(1)
+                    });
+                    const item = await ui.pick(items, {
                         title: "Review possible agent input · " + title,
                         placeHolder: "Follow-ups include selected evidence, related choices and local scan counts." });
                     if (!item || !valid()) return;
@@ -323,18 +440,31 @@ export class ProjectScan {
                 const back = await ui.message(preview.label, preview.text, "Back to confirmation");
                 if (!back || !valid()) return;
             }
+            // Count the approved work, including local validation and drawing the map.
+            const started = performance.now();
             for (const r of selected) this.saving.add(r.id);
             ui.progress("Rechecking the approved inventory", title);
+            const editor = picked.chat ?? desktop;
+            const ask = editor ? editorAgent(ui, editor, maxRounds, valid, choice.label, choice.description) : undefined;
             const result = await this.run(root.id, [batch ? "--workspace-assist" : "--assist", ...peers, ...scope,
-                "--agent", choice.agent, "--model", model, ...(effort ? ["--effort", effort] : []), "--plan-id", plan.id], report
-            ) as { version?: number; initialized?: boolean; repositories?: number };
+                "--agent", route.agent, "--model", model, ...(effort ? ["--effort", effort] : []), "--plan-id", plan.id], report, ask, binary
+            ) as { version?: number; initialized?: boolean; repositories?: number; totalTokens?: number };
+            if (ask && result === undefined) return;
             if (result?.version !== 1 || result.initialized !== true || (batch && result.repositories !== selected.length))
                 throw Error("AI setup did not complete.");
             for (const r of selected) this.invalidate(r.id);
-            if (valid()) await finish(true);
+            if (valid()) await finish(() => ({
+                kind: incremental ? "changes" : pending.length === selected.length ? "initial" : "full",
+                agent: choice.label,
+                model: desktop ? "Model not reported by Desktop" : picked.chat?.id ?? (model === "auto" ? "Auto (model not reported)" : model),
+                durationMs: Math.round(performance.now() - started),
+                ...(result.totalTokens !== undefined && Number.isSafeInteger(result.totalTokens) && result.totalTokens >= 0
+                    ? { totalTokens: result.totalTokens } : {}),
+                ...(effort ? { effort } : {})
+            }));
         } catch (error) {
             ended = true;
-            ui.end("error", "Scan stopped", error instanceof Error ? error.message : "Scan unavailable.");
+            ui.end("error", resetting ? "Reset stopped" : "Scan stopped", (error instanceof Error ? error.message : "Scan unavailable.") + historyNotice);
         } finally {
             if (!ended) ui.end("close");
             this.saving.clear();

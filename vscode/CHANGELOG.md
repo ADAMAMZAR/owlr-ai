@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Project Map shows the last scan time and selected AI model. Open **AI scan
+  history** for completed reviews, their duration and the total token count
+  when the provider reports usage for every request.
+  The local history survives a map reset.
+- Choose **Reset Project Map…** from the Scan menu to clear saved scan
+  decisions for one repository or the entire workspace. Manual settings
+  are preserved. You can start a fresh setup when ready.
+- AI-Assisted Scan now lists Codex, Claude Code and Gemini, shows the connection
+  for each and explains disabled options. Owlr can use the native executables
+  in the Codex and Claude Code editor extensions.
+- Scan with Gemini using the Antigravity backend installed by the Google
+  extension, Antigravity CLI, Gemini CLI or a compatible editor model.
+  If only Antigravity Desktop is available, Owlr prepares each message
+  for you to send.
+- Owlr automatically removes verified scan conversations from local
+  Antigravity history when using `agy`. The scan reports any uncertainty
+  about cleanup.
+
 ## 0.1.30 - 2026-12-19
 
 ### Fixed

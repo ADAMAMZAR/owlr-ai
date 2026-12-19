@@ -56,6 +56,8 @@ button:focus-visible, select:focus-visible, #find:focus-within { outline: 1px so
 .scan-option strong { font-weight: 600; }
 .scan-option > span > span { color: var(--muted); font-size: 12px; line-height: 1.35; }
 .scan-option:first-child { border-bottom: 1px solid var(--line); border-radius: 4px 4px 0 0; padding-bottom: 9px; margin-bottom: 2px; }
+.scan-option[data-mode="reset"] { border-top: 1px solid var(--line); border-radius: 0 0 4px 4px; padding-top: 9px; margin-top: 2px; }
+.scan-option[data-mode="reset"] :is(.icon, strong) { color: var(--vscode-errorForeground, #e96562); }
 select, #find { height: 28px; border: 1px solid var(--line); border-radius: 5px; }
 select { min-width: 0; max-width: 160px; padding: 0 6px; text-overflow: ellipsis; cursor: pointer; background: var(--bar); }
 #find { position: relative; width: clamp(150px, 22vw, 270px); min-width: 110px; gap: 6px; padding: 0 7px; color: var(--muted); }

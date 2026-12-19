@@ -1,0 +1,44 @@
+#scan-activity, #scan-summary, .scan-stamp, #scan-history-dialog .history-heading {
+    display: flex; align-items: center; min-width: 0;
+}
+#scan-activity {
+    flex: none; justify-content: space-between; gap: 8px; padding: 3px 12px;
+    border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted);
+}
+#scan-summary { flex-wrap: wrap; gap: 2px 16px; line-height: 20px; }
+.scan-stamp { gap: 7px; }
+#scan-activity time, #scan-history-dialog time { color: var(--text); font-variant-numeric: tabular-nums; }
+.scan-model, .scan-scope { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scan-model { color: var(--text); }
+.scan-scope { max-width: 25vw; }
+#scan-history { gap: 6px; flex: none; border-radius: 4px; padding: 3px 6px; color: var(--accent); }
+#scan-history .icon { order: -1; width: 14px; height: 14px; }
+.history-count, .scan-local {
+    color: var(--text); border-radius: 4px; padding: 0 5px; font-size: 11px; line-height: 17px;
+    background: color-mix(in srgb, currentColor 10%, transparent);
+}
+#scan-history-dialog {
+    width: min(540px, 94vw); max-height: 82vh; padding: 0; color: var(--text);
+    border: 1px solid var(--border); border-radius: 10px; background: var(--box); box-shadow: 0 12px 40px #0005;
+}
+#scan-history-dialog[open] { display: flex; flex-direction: column; }
+#scan-history-dialog::backdrop { background: color-mix(in srgb, var(--canvas) 66%, transparent); }
+#scan-history-dialog .history-heading { justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+#scan-history-dialog > .history-heading { padding: 14px 16px 0 20px; }
+#scan-history-dialog h2 { font-size: 16px; font-weight: 600; margin: 0; }
+#scan-history-close { width: 26px; height: 26px; border-radius: 4px; }
+#scan-history-dialog .history-note { padding: 4px 20px 14px; font-size: 12px; color: var(--muted); }
+#scan-history-list { overflow: auto; border-top: 1px solid var(--line); background: var(--canvas); }
+#scan-history-list article, #scan-history-list p {
+    padding: 14px 20px; color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere;
+}
+#scan-history-list article + article { border-top: 1px solid var(--line); }
+#scan-history-list .history-heading span { color: var(--accent); }
+#scan-history-list strong { display: block; color: var(--text); font-size: 13px; font-weight: 600; margin: 4px 0 1px; }
+#scan-history-list .history-stats { display: flex; flex-wrap: wrap; gap: 2px 20px; margin-top: 6px; }
+#scan-history-list .history-stats b { margin-left: 6px; color: var(--text); font-variant-numeric: tabular-nums; font-weight: 500; }
+@media (max-width: 540px) {
+    #scan-activity { flex-wrap: wrap; gap: 2px 8px; }
+    .scan-stamp { flex-wrap: wrap; gap: 0 6px; }
+    #scan-history { margin-left: auto; }
+}

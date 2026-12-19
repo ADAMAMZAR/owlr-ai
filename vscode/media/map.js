@@ -98,6 +98,7 @@
         service: "M12 2l9 5v10l-9 5-9-5V7z M8 12h8 M12 8v8",
         find: "M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0M15 15l6 6",
         refresh: "M21 4v6h-6M3 20v-6h6M21 10a9 9 0 0 0-17-2M3 14a9 9 0 0 0 17 2",
+        history: "M3 4v6h6M3.3 10a9 9 0 1 1 1.5 7M12 7v5l3 2",
         fit: "M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6",
         close: "M6 6l12 12M18 6L6 18",
         panel: "M3 4h18v16H3zM9 4v16M16 9l-3 3 3 3",
@@ -106,6 +107,7 @@
         warning: "M12 3L2 20h20z M12 10v4.5 M12 17.2v.01",
         down: "M6 9l6 6 6-6",
         assist: "M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7z M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z",
+        reset: "M3 6h18 M9 6V3h6v3 M5 6l1 15h12l1-15 M10 10v7 M14 10v7",
         branch: "M3.5 5.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M3.5 18.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M6 8v8M15.5 7.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M18 10q0 4-5 4-5 0-7 2",
         open: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
         "zoom-in": "M5 12h14M12 5v14",
@@ -159,6 +161,7 @@
     }
     for (const id of ["find", "refresh", "fit", "zoom-in", "zoom-out", "back", "previous", "next"]) icon(document.getElementById(id), id);
     icon(document.getElementById("scan"), "down");
+    window.createMapScanHistory?.(m => vscode.postMessage(m), icon);
     // The tools draw their footer and the Follow button at once, with these icons.
     const tools = window.createMapTools?.(m => vscode.postMessage(m), scope, elements, (file, tree, target) =>
         target ? navigate(target) : navigate(tree ? { tree: "" } : {}, file),
@@ -972,7 +975,8 @@
     const scanModes = [
         { mode: "normal", label: "Normal Scan", detail: "Local analysis with saved decisions. No AI.", icon: "refresh" },
         { mode: "changes", label: "AI-Assisted Scan of changes…", detail: "An agent reviews only what saved decisions do not cover.", icon: "assist" },
-        { mode: "full", label: "Full AI-Assisted Scan…", detail: "An agent reviews everything and replaces assisted hints.", icon: "assist" }
+        { mode: "full", label: "Full AI-Assisted Scan…", detail: "An agent reviews everything and replaces assisted hints.", icon: "assist" },
+        { mode: "reset", label: "Reset Project Map…", detail: "Remove saved scan decisions and return to first setup.", icon: "reset" }
     ];
     function closeScanMenu(restore) {
         if (!scanMenu || scanMenu.hidden) return;

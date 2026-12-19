@@ -148,14 +148,7 @@ impl<'a> Joint<'a> {
     }
 
     fn preview(&self) -> Value {
-        let agents: Vec<_> = ["codex", "claude-code"]
-            .into_iter()
-            .filter(|id| {
-                self.roots
-                    .iter()
-                    .all(|r| map_agent::executable(r, id).is_some())
-            })
-            .collect();
+        let available = map_agent::available(&self.roots);
         let mut context = Vec::new();
         let mut prompt = self.prompt.clone();
         for (root, p) in self.plans.iter().enumerate() {
@@ -175,7 +168,8 @@ impl<'a> Joint<'a> {
         let count = |f: fn(&super::Candidates) -> usize| {
             self.plans.iter().flat_map(|p| std::iter::once(&p.choices).chain(p.rest.iter().map(|(c, _)| c))).map(f).sum::<usize>()
         };
-        json!({"version":3,"id":self.id,"agents":agents,"prompt":prompt,"effort":true,"pages":1 + extra,
+        json!({"version":3,"id":self.id,"agents":available.agents,"agentSources":available.sources,
+            "editorAgents":map_agent::EDITORS,"antigravityDesktop":available.antigravity,"prompt":prompt,"effort":true,"pages":1 + extra,
             "maxRounds":review::MAX_ROUNDS * (1 + extra),"guide":format!("{}\n\n{GUIDE}",review::GUIDE),"context":context,
             "repositories":self.roots.len(),"contracts":self.contracts.as_array().unwrap().len(),
             "directories":count(|c|c.components.len()),"clients":count(|c|c.http_clients.len()),
@@ -315,21 +309,13 @@ pub(super) fn run(root: &Path, options: Options<'_>) -> Result<(), String> {
         if expected != joint.id {
             return Err(CHANGED.into());
         }
-        if joint
-            .roots
-            .iter()
-            .any(|dir| map_agent::executable(dir, agent).is_none())
-        {
-            return Err("Agent unavailable in one of the selected folders.".into());
-        }
         eprintln!("owlr map: {}", review::NOTICE);
-        let session = map_agent::session(root, agent, model, options.effort)?;
+        let mut session = map_agent::session(&joint.roots, agent, model, options.effort)?;
         let count = joint.roots.len();
         joint.apply(expected, |s| session.ask(s))?;
-        println!(
-            "{}",
-            json!({"version":1,"initialized":true,"repositories":count})
-        );
+        let mut result = json!({"version":1,"initialized":true,"repositories":count});
+        session.add_usage(&mut result);
+        println!("{result}");
     }
     Ok(())
 }

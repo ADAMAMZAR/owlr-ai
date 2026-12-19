@@ -26,6 +26,11 @@ pub(super) const GEMINI: Agent = Agent {
     name: "Gemini CLI",
     binary: "gemini",
 };
+pub(super) const AGY: Agent = Agent {
+    id: "antigravity-cli",
+    name: "Antigravity CLI",
+    binary: "agy",
+};
 pub(super) const AGENTS: [Agent; 3] = [
     Agent {
         id: "claude-code",
@@ -128,6 +133,16 @@ impl Agent {
         let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
             .filter(|p| p.is_absolute())
             .collect();
+        if self.id == AGY.id {
+            // The Google extension installs its backend here, even off PATH.
+            if let Some(home) = env::home_dir() {
+                dirs.push(home.join(".gemini/bin"));
+            }
+            #[cfg(windows)]
+            if let Some(base) = env::var_os("LOCALAPPDATA") {
+                dirs.push(PathBuf::from(base).join("agy/bin"));
+            }
+        }
         if let Some(home) = env::home_dir() {
             dirs.extend([home.join(".local/bin"), home.join(".cargo/bin")]);
         }

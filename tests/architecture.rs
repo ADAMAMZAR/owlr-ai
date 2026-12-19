@@ -152,6 +152,285 @@ fn multiline_imports_retain_their_source_location_and_only_link_local_modules() 
 }
 
 #[test]
+fn map_reset_is_scoped_to_the_confirmed_configs_and_preserves_manual_settings() {
+    let app = tempfile::tempdir().unwrap();
+    let api = tempfile::tempdir().unwrap();
+    let manual = json!({"version":1,"components":[{"path":"server","kind":"backend","name":"API"}],
+        "providers":{"graphify":false}});
+    for dir in [app.path(), api.path()] {
+        put(dir, ".owlr/project.json", &manual.to_string());
+        put(dir, ".owlr/keep.txt", "keep");
+        put(dir, "server/items.py", "def find_items(): return []\n");
+    }
+    let config = |root: &Path| fs::read(root.join(".owlr/project.json")).unwrap();
+    let initial = config(app.path());
+    let run = |action: &str, peer: Option<&Path>, id: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_owlr"));
+        cmd.arg("map").arg(app.path()).arg(action);
+        if let Some(other) = peer {
+            cmd.arg("--peer").arg(other);
+        }
+        if let Some(id) = id {
+            cmd.arg("--plan-id").arg(id);
+        }
+        cmd.output().unwrap()
+    };
+    let plan = |peer| {
+        let preview = run("--reset-plan", peer, None);
+        assert!(preview.status.success());
+        let value: Value = serde_json::from_slice(&preview.stdout).unwrap();
+        value["id"].as_str().unwrap().to_owned()
+    };
+    let both = Some(api.path());
+    let id = plan(both);
+    assert_eq!(config(app.path()), initial);
+    assert!(!run("--reset-map", both, None).status.success());
+    assert!(!run("--reset-map", None, Some(&id)).status.success());
+    assert!(!run("--reset-plan", Some(app.path()), None).status.success());
+    put(api.path(), ".owlr/project.json", r#"{"version":1,"profile":"service"}"#);
+    let changed = config(api.path());
+    assert!(!run("--reset-map", both, Some(&id)).status.success());
+    assert_eq!(config(app.path()), initial);
+    assert_eq!(config(api.path()), changed);
+
+    let one = plan(None);
+    let saved = run("--reset-map", None, Some(&one));
+    assert!(saved.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&saved.stdout).unwrap(),
+        json!({"version":1,"initialized":false,"repositories":1}));
+    assert_eq!(serde_json::from_slice::<Value>(&config(app.path())).unwrap(), manual);
+    assert_eq!(config(api.path()), changed);
+    assert_eq!(fs::read_to_string(app.path().join(".owlr/keep.txt")).unwrap(), "keep");
+    assert_eq!(fs::read_to_string(app.path().join("server/items.py")).unwrap(), "def find_items(): return []\n");
+    assert!(!run("--reset-map", None, Some(&one)).status.success());
+    let status: Value = serde_json::from_slice(&run("--scan-status", None, None).stdout).unwrap();
+    assert_eq!(status["initialized"], false);
+    let local = Command::new(env!("CARGO_BIN_EXE_owlr")).arg("map").arg(app.path()).output().unwrap();
+    assert!(!local.status.success());
+    assert!(String::from_utf8_lossy(&local.stderr).contains("First scan"));
+
+    put(app.path(), ".owlr/project.json", r#"{"version":1}"#);
+    let fresh = plan(both);
+    assert!(run("--reset-map", both, Some(&fresh)).status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&config(app.path())).unwrap(), json!({"version":1}));
+    assert_eq!(serde_json::from_slice::<Value>(&config(api.path())).unwrap(),
+        json!({"version":1,"profile":"service"}));
+}
+
+#[test]
+fn map_prefers_path_then_finds_the_google_extension_backend_outside_the_workspace() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    put(root.path(), "service.py", "def find_items(): return []\n");
+    let plan = |path: &Path, peer: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_owlr"));
+        cmd.arg("map")
+            .arg(root.path())
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("LOCALAPPDATA", home.path())
+            .env("APPDATA", home.path())
+            .env("PATH", path);
+        if peer {
+            cmd.args(["--workspace-plan", "--peer"]).arg(home.path());
+        } else {
+            cmd.arg("--assist-plan");
+        }
+        let output = cmd.output().unwrap();
+        assert!(output.status.success());
+        let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+        plan["agentSources"]["antigravity-cli"].clone()
+    };
+    let install = |dir: &Path| {
+        let name = if cfg!(windows) { "agy.exe" } else { "agy" };
+        put(dir, name, "");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    };
+    install(&home.path().join(".gemini/bin"));
+    assert_eq!(plan(home.path(), false), "extension");
+    assert_ne!(plan(home.path(), true), "extension");
+    install(home.path());
+    assert_eq!(plan(home.path(), false), "cli");
+    install(root.path());
+    assert_eq!(plan(root.path(), false), "extension");
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_uses_one_restricted_stream_turn_and_validates_the_structured_answer() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    put(root.path(), "items.py", "def find_items(): return []\n");
+    let backend = ".gemini/bin/agy";
+    put(home.path(), backend, r#"#!/bin/sh
+set -eu
+test "$OWLR_SCAN" = 1
+case "$1" in
+  --help) echo '--input-format --output-format --settings --disable-slash-commands --model --json-schema --no-server --print-timeout' >&2; exit 0 ;;
+  models) printf 'gemini-fixture\tGemini\nother\tOther\n'; exit 0 ;;
+  conversations)
+    if test "$*" = "conversations clean --help"; then
+      printf 'Usage: agy conversations clean [flags] [id...]\n  --yes  Confirm\n' >&2
+      exit 0
+    fi
+    printf '%s\n' "$*" >> "$HOME/cleaned"
+    exit 0 ;;
+esac
+test ! -e items.py
+for flag in --no-server --json-schema --print-timeout 120s --model gemini-fixture; do
+  case " $* " in *" $flag "*) ;; *) exit 2 ;; esac
+done
+case "$*" in *inventory*) exit 3 ;; esac
+IFS= read -r line
+case "$line" in *'"event":"user"'*inventory*) ;; *) exit 4 ;; esac
+if IFS= read -r extra; then exit 5; fi
+echo 'ignored diagnostics' >&2
+echo '{"event":"init","conversation_id":"b7cdeee9-a2ab-4bd0-84da-99ba82ab15a3"}'
+echo '{"event":"result","result":{"conversation_id":"b7cdeee9-a2ab-4bd0-84da-99ba82ab15a3","status":"SUCCESS","usage":{"total_tokens":369},"response":"dc602248-f63b-4311-b7ad-96e79e6d03cf","structured_output":{"components":[],"httpClients":[]}}}'
+"#);
+    fs::set_permissions(home.path().join(backend), fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_owlr"))
+            .current_dir(root.path())
+            .arg("map")
+            .args(args)
+            .env("HOME", home.path())
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let plan = run(&["--assist-plan"]);
+    assert_eq!(plan["agentSources"]["antigravity-cli"], "extension");
+    assert_eq!(run(&["--assist-models", "--agent", "antigravity-cli"])["models"], json!(["gemini-fixture"]));
+    assert!(!home.path().join("cleaned").exists());
+    let saved = run(&["--assist", "--agent", "antigravity-cli", "--model", "gemini-fixture",
+        "--plan-id", plan["id"].as_str().unwrap()]);
+    assert_eq!(saved["initialized"], true);
+    assert_eq!(saved["totalTokens"], 369);
+    assert_eq!(fs::read_dir(root.path().join(".owlr")).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_to_string(home.path().join("cleaned")).unwrap(),
+        "conversations clean --yes b7cdeee9-a2ab-4bd0-84da-99ba82ab15a3\n"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn map_detects_the_google_npm_entry_point_without_running_a_shim_or_trusting_a_peer() {
+    let bin = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    put(root.path(), "service.py", "def find_items(): return []\n");
+    put(bin.path(), "gemini.cmd", "@echo unsafe > ran-shim\r\n");
+    put(bin.path(), "node.exe", "");
+    let plan = |joint: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_owlr"));
+        command.current_dir(bin.path()).arg("map").arg(root.path()).env("PATH", bin.path())
+            .env("USERPROFILE", bin.path()).env("APPDATA", bin.path());
+        if joint {
+            command.args(["--workspace-plan", "--peer"]).arg(bin.path());
+        } else {
+            command.arg("--assist-plan");
+        }
+        let result = command.output().unwrap();
+        assert!(result.status.success());
+        let plan: Value = serde_json::from_slice(&result.stdout).unwrap();
+        plan["agents"].as_array().unwrap().iter().any(|id| id == "gemini")
+    };
+    assert!(!plan(false));
+    put(bin.path(), "node_modules/@google/gemini-cli/bundle/gemini.js", "");
+    assert!(plan(false));
+    assert!(!plan(true));
+    assert!(!bin.path().join("ran-shim").exists());
+}
+
+#[test]
+fn gemini_editor_scan_checks_consent_and_validates_replies_before_saving() {
+    use std::{io::Write, process::Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    put(root, "README.md", "The mobile client uses a web service.\n");
+    put(root, "items.py", "def find_items(): return []\n");
+    let command = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_owlr"));
+        cmd.current_dir(root).arg("map").env("PATH", "");
+        cmd
+    };
+    let preview = command().arg("--assist-plan").output().unwrap();
+    let plan: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(plan["editorAgents"], json!(["codex-ide", "claude-code-ide", "gemini-ide"]));
+    assert!(!plan["agents"].as_array().unwrap().iter().any(|id| id == "gemini-ide"));
+    let scan = |id: &str, answers: &[u8]| {
+        let mut child = command()
+            .args(["--assist", "--agent", "gemini-ide", "--model", "gemini", "--plan-id", id])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().unwrap();
+        child.stdin.take().unwrap().write_all(answers).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let id = plan["id"].as_str().unwrap();
+    let stale = scan(&"f".repeat(64), b"");
+    assert!(!stale.status.success() && stale.stdout.is_empty());
+    let docs = plan["context"].as_array().unwrap().iter()
+        .position(|item| item["tool"] == "readDocs").unwrap();
+    let first = format!("{}\n", json!({"components":[],"httpClients":[],"inspect":[docs]}));
+    for bad in [&b""[..], b"{\"unreviewed\":true}\n", first.as_bytes()] {
+        assert!(!scan(id, bad).status.success());
+        assert!(!root.join(".owlr/project.json").exists());
+    }
+    let result = scan(id, &[first.as_bytes(), b"{}\n"].concat());
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let frames: Vec<Value> = String::from_utf8(result.stdout).unwrap().lines()
+        .map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[0]["prompt"], plan["prompt"]);
+    assert!(frames[1]["prompt"].as_str().unwrap().contains("The mobile client"));
+    assert_eq!(frames[2]["initialized"], true);
+    assert!(frames[2].get("totalTokens").is_none());
+    assert!(root.join(".owlr/project.json").exists());
+}
+
+#[test]
+fn gemini_editor_scan_of_a_workspace_uses_the_joint_review() {
+    use std::{io::Write, process::Stdio};
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    for dir in [&a, &b] {
+        put(dir.path(), "items.py", "def find_items(): return []\n");
+    }
+    let command = |action: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_owlr"));
+        cmd.arg("map").arg(a.path()).args([action, "--peer"]).arg(b.path());
+        cmd
+    };
+    let preview = command("--workspace-plan").output().unwrap();
+    let plan: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(plan["editorAgents"], json!(["codex-ide", "claude-code-ide", "gemini-ide"]));
+    let mut child = command("--workspace-assist")
+        .args(["--agent", "gemini-ide", "--model", "gemini", "--plan-id", plan["id"].as_str().unwrap()])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().unwrap();
+    let rows = [0, 1].map(|root| json!({"root": root, "choices": {"components":[], "httpClients":[]}}));
+    writeln!(child.stdin.take().unwrap(), "{}", json!({"repositories":rows})).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let frames: Vec<Value> = String::from_utf8(result.stdout).unwrap().lines()
+        .map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(frames[0]["prompt"], plan["prompt"]);
+    assert_eq!(frames[1]["repositories"], 2);
+    assert!(frames[1].get("totalTokens").is_none());
+    for dir in [&a, &b] {
+        assert!(dir.path().join(".owlr/project.json").is_file());
+    }
+}
+
+#[test]
 fn first_scan_is_explicit_and_plan_is_read_only() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

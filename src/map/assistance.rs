@@ -25,6 +25,7 @@ mod context;
 mod review;
 mod peers;
 mod joint;
+mod reset;
 
 fn progress(stage: &str, current: usize, total: usize) {
     eprintln!("owlr-scan {stage} {current} {total}");
@@ -819,30 +820,36 @@ impl Plan {
 
     fn save(self, root: &Path, hints: Hints) -> Result<(), String> {
         let bytes = self.encode(&hints)?;
-        if self.original.as_ref() == Some(&bytes) {
-            return Ok(());
-        }
-        let dir = root.join(".owlr");
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let path = dir.join("project.json");
-        if original(root)? != self.original {
-            return Err(CHANGED.into());
-        }
-        let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
-        file.write_all(&bytes)
-            .and_then(|_| file.as_file().sync_all())
-            .map_err(|e| e.to_string())?;
-        if original(root)? != self.original {
-            return Err(CHANGED.into());
-        }
-        if self.original.is_some() {
-            file.persist(path)
-        } else {
-            file.persist_noclobber(path)
-        }
-        .map_err(|_| "Could not save .owlr/project.json. Review local changes.")?;
-        Ok(())
+        save_config(root, self.original.as_deref(), &bytes)
     }
+}
+
+fn save_config(root: &Path, previous: Option<&[u8]>, bytes: &[u8]) -> Result<(), String> {
+    if previous == Some(bytes) {
+        return Ok(());
+    }
+    let dir = root.join(".owlr");
+    if previous.is_none() {
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    let path = dir.join("project.json");
+    if original(root)?.as_deref() != previous {
+        return Err(CHANGED.into());
+    }
+    let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+    file.write_all(bytes)
+        .and_then(|_| file.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    if original(root)?.as_deref() != previous {
+        return Err(CHANGED.into());
+    }
+    if previous.is_some() {
+        file.persist(path)
+    } else {
+        file.persist_noclobber(path)
+    }
+    .map_err(|_| "Could not save .owlr/project.json. Review local changes.")?;
+    Ok(())
 }
 
 /// What the saved review does not cover. Rust computes it on every scan, without
@@ -1015,17 +1022,22 @@ fn assist_scoped(
 }
 
 pub(super) fn run(root: &Path, options: Options<'_>) -> Result<(), String> {
+    if matches!(options.action, Some("--reset-plan" | "--reset-map")) {
+        return reset::run(root, options);
+    }
     if matches!(options.action,Some("--workspace-plan"|"--workspace-assist")) {
         return joint::run(root, options);
     }
     if (options.effort.is_some() || options.context.is_some()) && options.action != Some("--assist")
         || options.incremental && !matches!(options.action, Some("--assist" | "--assist-plan"))
-        || !options.peers.is_empty() && (options.action != Some("--assist-plan") || options.incremental) {
+        || !options.peers.is_empty() && (options.incremental
+            || !matches!(options.action, Some("--assist-plan" | "--assist-models" | "--assist-efforts"))) {
         return Err(super::USAGE.into());
     }
     // Background checks call this often. Anomalies come with each snapshot.
     let status =
         || -> Result<Value, String> { Ok(json!({"version":1, "initialized":initialized(root)?})) };
+    let agent_roots = || std::iter::once(root).chain(options.peers.iter().map(Path::new)).collect::<Vec<_>>();
     let result = match (
         options.action,
         options.agent,
@@ -1034,8 +1046,11 @@ pub(super) fn run(root: &Path, options: Options<'_>) -> Result<(), String> {
     ) {
         (Some("--scan-status"), None, None, None) => status()?,
         (Some("--assist-plan"), None, None, None) => peers::preview(root, &options.peers, options.incremental)?,
+        (Some("--assist-models"), Some("antigravity-cli"), None, None) => {
+            json!({"models":map_agent::agy_models(&agent_roots())})
+        }
         (Some("--assist-efforts"), Some("claude-code"), Some(model), None) => {
-            json!({"efforts":map_agent::claude_efforts(root, model)})
+            json!({"efforts":map_agent::claude_efforts(&agent_roots(), model)})
         }
         (Some("--assist"), Some(agent), Some(model), expected) => {
             if expected.is_none() {
@@ -1046,11 +1061,15 @@ pub(super) fn run(root: &Path, options: Options<'_>) -> Result<(), String> {
             assist_scoped(root, expected, options.context, options.incremental, |prompt| {
                 let session = match &mut agent_session {
                     Some(session) => session,
-                    None => agent_session.insert(map_agent::session(root, agent, model, options.effort)?),
+                    None => agent_session.insert(map_agent::session(&[root], agent, model, options.effort)?),
                 };
                 session.ask(prompt)
             })?;
-            status()?
+            let mut result = status()?;
+            if let Some(session) = agent_session {
+                session.add_usage(&mut result);
+            }
+            result
         }
         _ => return Err(super::USAGE.into()),
     };

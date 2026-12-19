@@ -70,8 +70,10 @@ const USAGE: &str = "Usage: owlr map [ROOT] [--format json|mermaid|inventory] [-
        owlr map [ROOT] --assist-plan [--incremental | --peer ROOT ...]
        owlr map ROOT --workspace-plan --peer ROOT [--peer ROOT ...]
        owlr map ROOT --workspace-assist --peer ROOT ... --agent AGENT --model MODEL --plan-id ID
-       owlr map [ROOT] --assist --agent codex|claude-code --model MODEL [--effort LEVEL] --plan-id ID [--incremental] [--workspace-context JSON]
+       owlr map [ROOT] --assist --agent codex|claude-code|gemini|antigravity-cli --model MODEL [--effort LEVEL] --plan-id ID [--incremental] [--workspace-context JSON]
        owlr map [ROOT] --scan-status
+       owlr map ROOT --reset-plan [--peer ROOT ...]
+       owlr map ROOT --reset-map --plan-id ID [--peer ROOT ...]
        owlr map [ROOT] --check-config
        owlr map diff OLD.json NEW.json [--format text|json]
 
@@ -346,7 +348,8 @@ pub fn run(args: &[&str]) -> Result<(), String> {
             "--view" => view = rest.next().copied().ok_or(USAGE)?,
             "--out" => out = Some(rest.next().copied().ok_or(USAGE)?),
             "--check-config" => check = true,
-            "--scan-status" | "--assist-plan" | "--assist" | "--assist-efforts" | "--workspace-plan" | "--workspace-assist" => {
+            "--scan-status" | "--assist-plan" | "--assist" | "--assist-efforts" | "--assist-models"
+            | "--workspace-plan" | "--workspace-assist" | "--reset-plan" | "--reset-map" => {
                 if setup.action.replace(arg).is_some() { return Err(USAGE.to_string()); }
             }
             "--model" if setup.model.is_none() => setup.model = Some(rest.next().copied().ok_or(USAGE)?),

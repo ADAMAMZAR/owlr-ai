@@ -26,6 +26,11 @@ const demo = process.argv.includes("--demo-map");
 const map = demo || process.argv.includes("--map");
 for (const folder of ["cargo/bin", "user/User", "workspace", "home"]) fs.mkdirSync(at(folder), { recursive: true });
 fs.copyFileSync(cli, at("cargo/bin", exe));
+if (map && !demo) {
+    // Discovery fixture only. The test stops at the provider picker.
+    fs.mkdirSync(at("home/.gemini/bin"), { recursive: true });
+    fs.copyFileSync(cli, at("home/.gemini/bin", process.platform === "win32" ? "agy.exe" : "agy"));
+}
 fs.writeFileSync(at("user/User/settings.json"), JSON.stringify({
     // The live fixtures stream LF, including new files with no disk EOL to inherit.
     ...(!map && { "files.eol": "\n" }),

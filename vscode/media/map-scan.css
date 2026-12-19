@@ -21,7 +21,9 @@
 #scan-dialog button { border-radius: 5px; padding: 7px 12px; border: 1px solid var(--line); }
 #scan-dialog .scan-choice { display: grid; text-align: left; justify-content: stretch; gap: 4px; padding: 11px 32px 11px 13px; overflow-wrap: anywhere; position: relative; }
 #scan-dialog .scan-choice::after { position: absolute; right: 12px; top: calc(50% - 12px); content: "›"; font-size: 18px; color: var(--accent); }
-#scan-dialog .scan-choice:hover, #scan-dialog .scan-choice:focus-visible { background: color-mix(in srgb, var(--accent) 10%, transparent); border-color: var(--accent); }
+#scan-dialog .scan-choice:enabled:hover, #scan-dialog .scan-choice:focus-visible { background: color-mix(in srgb, var(--accent) 10%, transparent); border-color: var(--accent); }
+#scan-dialog .scan-choice:disabled { cursor: not-allowed; color: var(--muted); background: transparent; border-style: dashed; }
+#scan-dialog .scan-choice:disabled::after { content: none; }
 #scan-dialog small, #scan-dialog .scan-previous { font-size: 12px; color: var(--muted); }
 #scan-dialog .scan-actions { justify-content: flex-end; padding: 12px 21px; background: var(--bar); border-top: 1px solid var(--line); }
 #scan-dialog .scan-primary { background: var(--vscode-button-background, #1266a4); color: var(--vscode-button-foreground, white); }

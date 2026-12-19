@@ -147,6 +147,12 @@ function loadMapWebview() {
         ["setup", new FakeElement("section", "setup")],
         ["first-scan", new FakeElement("button", "first-scan")],
         ["scan-dialog", new FakeElement("dialog", "scan-dialog")],
+        ["scan-activity", new FakeElement("div", "scan-activity")],
+        ["scan-summary", new FakeElement("div", "scan-summary")],
+        ["scan-history", new FakeElement("button", "scan-history")],
+        ["scan-history-dialog", new FakeElement("dialog", "scan-history-dialog")],
+        ["scan-history-close", new FakeElement("button", "scan-history-close")],
+        ["scan-history-list", new FakeElement("div", "scan-history-list")],
         ["scan-resume", new FakeElement("button", "scan-resume")],
         ["map-loading", new FakeElement("div", "map-loading")],
         ["scan", new FakeElement("button", "scan")],
@@ -156,9 +162,10 @@ function loadMapWebview() {
     ]);
     elements.get("scan-menu").hidden = true;
     elements.get("canvas").appendChild(elements.get("viewport"));
-    const dialog = elements.get("scan-dialog");
-    dialog.showModal = () => { dialog.open = true; };
-    dialog.close = () => { dialog.open = false; };
+    for (const dialog of [elements.get("scan-dialog"), elements.get("scan-history-dialog")]) {
+        dialog.showModal = () => { dialog.open = true; };
+        dialog.close = () => { dialog.open = false; };
+    }
 
     const posted = [];
     let savedState = {};
@@ -199,7 +206,7 @@ function loadMapWebview() {
     vm.runInContext(readFileSync(path.resolve(__dirname, "../media/map-tools.js"), "utf8"), context, { filename: "map-tools.js" });
     vm.runInContext(readFileSync(path.resolve(__dirname, "../media/map-inspector.js"), "utf8"), context, { filename: "map-inspector.js" });
     vm.runInContext(readFileSync(path.resolve(__dirname, "../media/map-brands.js"), "utf8"), context, { filename: "map-brands.js" });
-    for (const name of ["map-api-info", "map-api", "map-data", "map-stack", "map-marks", "map-scan"]) {
+    for (const name of ["map-api-info", "map-api", "map-data", "map-stack", "map-marks", "map-scan", "map-scan-history"]) {
         vm.runInContext(readFileSync(path.resolve(__dirname, "../media/" + name + ".js"), "utf8"), context);
     }
     const script = readFileSync(path.resolve(__dirname, "../media/map.js"), "utf8");
@@ -213,6 +220,44 @@ function footer(elements) {
     const [live, warnings] = layers.children, [changes, git, cleanup] = lists.children;
     return { live, warnings, changes, git, cleanup };
 }
+
+test("disabled scan choices cannot submit an agent from the webview or from a forged message", async () => {
+    const { elements, window, posted } = loadMapWebview();
+    const { ScanUI } = require("../out/map-scan-ui");
+    const panel = elements.get("scan-dialog");
+    const ui = new ScanUI(async step => { window.emitMessage(step); return true; });
+    ui.connect();
+    const pick = ui.pick([{ label: "Codex", disabled: true, description: "Unavailable" },
+        { label: "Gemini" }], { title: "Scan" });
+    const buttons = panel.findAll(n => n.className === "scan-choice");
+    assert.equal(buttons[0].disabled, true);
+    const count = posted.length;
+    buttons[0].click();
+    assert.equal(posted.length, count);
+    buttons[1].click();
+    assert.equal(posted.at(-1).index, 1);
+    ui.answer({ serial: posted.at(-1).serial, index: 0 });
+    assert.equal(await pick, undefined);
+});
+
+test("a pending Gemini scan can be minimized and cancelled without a manual reply", () => {
+    const { elements, window, posted } = loadMapWebview();
+    const panel = elements.get("scan-dialog");
+    window.emitMessage({ type: "scanStep", serial: 8, kind: "running", title: "Waiting for Gemini",
+        cancellable: true, history: [], started: Date.now() });
+    try {
+        assert.equal(panel.findAll(n => n.tagName === "textarea").length, 0);
+        panel.findAll(n => n.textContent === "Keep working")[0].click();
+        assert.equal(panel.open, false);
+        elements.get("scan-resume").click();
+        const button = panel.findAll(n => n.textContent === "Cancel scan")[0];
+        button.click();
+        const count = posted.length;
+        button.click();
+        assert.equal(posted.length, count);
+        assert.deepEqual(posted.at(-1), { type: "scanAnswer", serial: 8, index: 0 });
+    } finally { window.emitMessage({ type: "scanStep", kind: "close" }); }
+});
 
 test("the scan dialog returns choice indices, renders inert previews and can minimize real progress", () => {
     const { elements, window, posted } = loadMapWebview();
@@ -1703,6 +1748,46 @@ test("Live Impact colours the map as a layer, waits while a list is open and Fol
     assert.equal(posted.filter(m => m.type === "impactMode").at(-1).enabled, false);
 });
 
+test("the map distinguishes local and AI times and opens AI history for the selected repository", () => {
+    const { elements, posted, window } = loadMapWebview();
+    const state = { type: "state", revision: 3, root: "a", roots: [], group: "", view: "architecture", views: [], groups: [],
+        searchable: true, scene: { width: 300, height: 120, nodes: [], groups: [], edges: [] } };
+    const ai = { kind: "full", agent: "Gemini", model: "gemini-test", scope: "Portal", at: Date.UTC(2026, 11, 1, 13, 30) };
+    const last = { at: ai.at + 60000, local: true, scope: ai.scope };
+    const summary = elements.get("scan-summary"), list = elements.get("scan-history-list");
+    const dialog = elements.get("scan-history-dialog"), button = elements.get("scan-history");
+    const content = el => el.findAll(n => !!n.textContent).map(n => n.textContent).join(" ");
+    window.emitMessage({ ...state, activity: { last: { ...last, at: ai.at, local: false }, ai, count: 1 } });
+    assert.match(content(summary), /Last scan .*Gemini · gemini-test/);
+    assert.equal(summary.findAll(n => n.tagName === "time").length, 1);
+    window.emitMessage({ type: "scanActivity", root: "a", activity: { last, ai, count: 1 } });
+    assert.match(content(summary), /Local Last AI .*Gemini · gemini-test/);
+    assert.deepEqual(summary.findAll(n => n.tagName === "time").map(n => n.dateTime),
+        [new Date(last.at).toISOString(), new Date(ai.at).toISOString()]);
+    button.click();
+    assert.deepEqual(posted.at(-1), { type: "scanHistory", root: "a" });
+    assert.equal(dialog.open, true);
+    window.emitMessage({ type: "scanHistory", root: "b", entries: [ai] });
+    assert.doesNotMatch(content(list), /gemini-test/);
+    window.emitMessage({ type: "scanHistory", root: "a", entries: [
+        { ...ai, durationMs: 3723000, totalTokens: 12345 },
+        { ...ai, durationMs: 740, totalTokens: 0 },
+        ai
+    ] });
+    assert.match(content(list), /Full scan Gemini · gemini-test Portal/);
+    assert.ok(content(list.children[0]).includes("Duration 1h 2m 3s Tokens " + (12345).toLocaleString()));
+    assert.match(content(list.children[1]), /Duration 740 ms Tokens 0/);
+    assert.match(content(list.children[2]), /Duration Unavailable Tokens Unavailable/);
+    window.emitMessage({ ...state, revision: 4, root: "b", activity: { count: 0 } });
+    assert.equal(dialog.open, false);
+    assert.doesNotMatch(content(summary), /gemini-test/);
+    button.click();
+    window.emitMessage({ type: "scanHistory", root: "b", entries: [] });
+    assert.match(content(list), /No AI scans/);
+    elements.get("scan-history-close").click();
+    assert.equal(dialog.open, false);
+});
+
 test("one scan control runs a Normal Scan, offers the assisted scans in a menu and stops turning when done", async t => {
     const { elements, posted, window } = loadMapWebview();
     window.emitMessage({ type: "state", revision: 3, root: "a", roots: [], group: "", view: "architecture", views: [], groups: [],
@@ -1716,9 +1801,13 @@ test("one scan control runs a Normal Scan, offers the assisted scans in a menu a
     more.click();
     assert.deepEqual([menu.hidden, more.getAttribute("aria-expanded")], [false, "true"]);
     const options = menu.children.map(o => o.children.at(-1).children[0].textContent);
-    assert.deepEqual(options, ["Normal Scan", "AI-Assisted Scan of changes…", "Full AI-Assisted Scan…"]);
+    assert.deepEqual(options, ["Normal Scan", "AI-Assisted Scan of changes…", "Full AI-Assisted Scan…", "Reset Project Map…"]);
     menu.children[2].click();
     assert.deepEqual(posted.at(-1), { type: "scan", root: "a", group: "", revision: 3, mode: "full" });
+    assert.equal(menu.hidden, true);
+    more.click();
+    menu.children[3].click();
+    assert.deepEqual(posted.at(-1), { type: "scan", root: "a", group: "", revision: 3, mode: "reset" });
     assert.equal(menu.hidden, true);
     more.click();
     menu.children[0].click();
@@ -1730,15 +1819,30 @@ test("one scan control runs a Normal Scan, offers the assisted scans in a menu a
 
     const { MapPanel, messages, send } = loadPanel();
     const calls = [];
-    const panel = MapPanel.show("ext", { roots: () => [{ id: "a", name: "A" }], status: async () => "ready",
+    const { ScanHistory } = require("../out/map-scan-history");
+    const scanHistory = new ScanHistory({ get() {}, async update() {} }, () => panel.scanActivityChanged());
+    const panel = MapPanel.show("ext", { roots: () => [{ id: "a", name: "A" }], status: async () => "ready", scanHistory,
         current: async () => ({ modules: { app: [] }, files: { "app/a.ts": "app" }, findings: [], routes: [], pages: [] }),
-        groups: () => [], refresh: async () => calls.push("refresh"), scan: async (root, mode) => calls.push([root, mode]) });
+        groups: () => [], refresh: async () => { calls.push("refresh"); return true; }, scan: async (root, mode) => calls.push([root, mode]) });
     t.after(() => panel.dispose());
     await send({ type: "ready" });
     const { revision } = messages.at(-1);
     await send({ type: "scan", root: "a", revision, mode: "changes" });
+    await send({ type: "scan", root: "a", revision: revision - 1, mode: "reset" });
+    await send({ type: "scan", root: "b", revision, mode: "reset" });
+    await send({ type: "scan", root: "a", revision, mode: "reset" });
     await send({ type: "scan", root: "a", revision, mode: "--anything" });
     await send({ type: "refresh", root: "a" });
-    assert.deepEqual(calls, [["a", "changes"], ["a", undefined], "refresh"]);
+    assert.deepEqual(calls, [["a", "changes"], ["a", "reset"], ["a", undefined], "refresh"]);
     assert.equal(messages.at(-1).type, "refreshed");
+    const activity = messages.find(m => m.type === "scanActivity").activity;
+    assert.equal(activity.last.local, true);
+    assert.equal(activity.count, 0);
+    await send({ type: "scanHistory", root: "b" });
+    assert.equal(messages.at(-1).type, "refreshed");
+    await send({ type: "scanHistory", root: "a" });
+    assert.deepEqual(messages.at(-1), { type: "scanHistory", root: "a", entries: [] });
+    panel.source.refresh = async () => false;
+    await send({ type: "refresh", root: "a" });
+    assert.equal(messages.filter(m => m.type === "scanActivity").length, 1);
 });

@@ -36,6 +36,27 @@ exports.run = async () => {
         await setup;
         assert.equal(panel.scanUI.current.kind, "close");
         log("ok   Scan opens in the map, offers scope and mode, and cancels without launching an agent");
+        if (vscode.env.uriScheme.toLowerCase().includes("antigravity")) {
+            const review = vscode.commands.executeCommand("owlr.scanProject");
+            const choose = async label => {
+                await until(() => panel.scanUI.current?.items?.some(item => item.label === label));
+                const index = panel.scanUI.current.items.findIndex(item => item.label === label);
+                await panel.receive({ type: "scanAnswer", serial: panel.scanUI.serial, index });
+            };
+            await choose("All repositories");
+            await choose("Full AI-Assisted Scan…");
+            await until(() => panel.scanUI.current?.items?.some(item => item.label === "Gemini"));
+            const providers = panel.scanUI.current.items;
+            assert.deepEqual(providers.map(p => p.label), ["Codex", "Claude Code", "Gemini"]);
+            const gemini = providers.find(p => p.label === "Gemini");
+            assert.equal(gemini.disabled, false);
+            assert.match(gemini.description, /^Antigravity (· Google extension backend|CLI)$/);
+            // Stop before listing models or launching any provider.
+            await panel.receive({ type: "scanAnswer", serial: panel.scanUI.serial });
+            await review;
+            assert.equal(panel.scanUI.current.kind, "close");
+            log("ok   Antigravity offers Gemini via " + gemini.description + " and cancels before sending");
+        }
         const normal = vscode.commands.executeCommand("owlr.scanProject");
         await until(() => panel.scanUI.current?.items?.[0]?.label === "All repositories");
         await panel.receive({ type: "scanAnswer", serial: panel.scanUI.serial, index: 0 });
@@ -44,6 +65,9 @@ exports.run = async () => {
         await normal;
         assert.equal(panel.scanUI.current.kind, "done", panel.scanUI.current.detail);
         assert.equal(panel.overview.links.length, 1);
+        const history = panel.source.scanHistory;
+        assert.equal(history.summary(roots).last.local, true);
+        assert.deepEqual(history.entries(roots), []);
         log("ok   Normal Scan refreshes both snapshots and matches their calls without AI");
         for (const root of roots) {
             await panel.receive({ type: "root", root: root.id, file });
@@ -257,6 +281,57 @@ exports.run = async () => {
         assert.equal(panel.overview.links[0].caller, client);
         assert.equal(panel.scene.edges[0].style, "candidate");
         log("ok   A configured client contributes only a dashed HTTP candidate across repositories.");
+        // These repositories are temporary fixtures. Simulate only the
+        // native confirmation, exercising the real chooser, CLI and watchers.
+        const confirmReset = panel.scanUI.confirmReset;
+        const reset = async (label, approve) => {
+            let confirmations = 0;
+            panel.scanUI.confirmReset = async (_question, detail) => {
+                confirmations++;
+                assert.ok(detail.includes(roots[1].id));
+                assert.equal(detail.includes(roots[0].id), label === "All repositories");
+                return approve;
+            };
+            const action = panel.receive({ type: "scan", mode: "reset", root: panel.root, revision: panel.revision });
+            await until(() => panel.scanUI.current?.kind === "choice");
+            const index = panel.scanUI.current.items.findIndex(i => i.label === label);
+            assert.ok(index >= 0);
+            await panel.receive({ type: "scanAnswer", serial: panel.scanUI.serial, index });
+            await action;
+            assert.equal(confirmations, 1);
+            assert.equal(panel.scanUI.current.kind, approve ? "done" : "close", panel.scanUI.current.detail);
+        };
+        try {
+            // Seed only the metadata on these fixtures, without sending a prompt.
+            await history.record(roots.map(r => r.id), { kind: "full", agent: "Gemini", model: "gemini-test",
+                durationMs: 65600, totalTokens: 8123 });
+            await reset("Services", false);
+            assert.equal(fs.readFileSync(config, "utf8"), original);
+            assert.equal(history.summary([roots[1]]).ai.model, "gemini-test");
+            await reset("Services", true);
+            await until(() => panel.header?.setup && !panel.model && !panel.scene);
+            assert.equal(panel.root, roots[1].id);
+            assert.equal(history.summary([roots[1]]).last, undefined);
+            assert.equal(history.summary([roots[0]]).ai.model, "gemini-test");
+            const manual = JSON.parse(original);
+            delete manual.assisted;
+            assert.deepEqual(JSON.parse(fs.readFileSync(config, "utf8")), manual);
+            assert.deepEqual(JSON.parse(fs.readFileSync(settings, "utf8")), hints);
+            fs.writeFileSync(config, original);
+            await until(() => !panel.header?.setup && panel.model);
+            await panel.visit("owlr:workspace");
+            await reset("All repositories", true);
+            await until(() => panel.header?.setup && !panel.scene && panel.overview?.pending.length === 2);
+            assert.equal(panel.root, "owlr:workspace");
+            assert.equal(history.summary(roots).last, undefined);
+            assert.deepEqual(history.entries(roots).map(e => [e.model, e.durationMs, e.totalTokens]), [["gemini-test", 65600, 8123]]);
+            log("ok   Reset clears last scan times and keeps one joint AI history entry");
+            assert.ok(!JSON.parse(fs.readFileSync(settings, "utf8")).assisted);
+            assert.ok(!JSON.parse(fs.readFileSync(config, "utf8")).assisted);
+            log("ok   Reset keeps manual settings and returns one folder or the entire workspace to first setup");
+        } finally {
+            panel.scanUI.confirmReset = confirmReset;
+        }
         log("done");
     } catch (error) {
         log(error.message);

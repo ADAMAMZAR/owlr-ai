@@ -58,7 +58,15 @@ Choose a single folder or **All repositories** in a multi-root workspace.
 The map shows setup and progress in the editor. An assisted workspace scan
 reviews the selected inventories and possible HTTP contracts together.
 Each folder keeps its own configuration.
-The first scan requires Codex or Claude Code. Choose an agent and model.
+For the first scan, choose **Codex**, **Claude Code** or **Gemini**.
+The map shows the detected connection beside each agent and disables
+unavailable choices. Owlr can use a CLI bundled with a Desktop app or
+an IDE extension. For Gemini, Owlr checks for the Antigravity backend
+installed by the Google extension in Antigravity IDE or VS Code. Choose
+the model in Owlr. Requests and replies travel directly through the backend.
+If only Antigravity Desktop is available, press Enter in the app for
+each prepared message. This fallback uses temporary files in `.owlr`
+and Antigravity may ask you to approve file access.
 Use **Review input** to inspect the initial request, follow-up instructions
 and available context before confirming. The agent may send relative paths,
 filtered documentation excerpts, dependency names, code structure, function
@@ -72,6 +80,13 @@ checks the current definition and its uses before displaying the result.
 The Project view lists new folders, technologies and route styles that the
 saved decisions do not cover. **AI-Assisted Scan of changes** reviews only
 those. Only an explicit AI-Assisted Scan uses the agent again.
+
+**Last scan** shows when a scan finished and the selected AI model when
+available. After a local scan, **Last AI** keeps the last review visible.
+Open **AI scan history** for completed reviews in the current repository or
+workspace. Each new entry includes the scan duration and, when reported
+for every request, the total tokens used. The history stays local to the
+workspace and survives a map reset.
 
 Open **Project Map** from the Owlr AI Activity Bar icon to explore your
 workspace. Enter a component in **Architecture** to explore responsibilities

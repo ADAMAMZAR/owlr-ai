@@ -170,6 +170,13 @@ fn main() -> ExitCode {
                 }
             };
         }
+        // A map request can inherit the user's Google hooks. Never feed an
+        // Owlr-initiated review back into the editor as a live coding session.
+        ["hook", "--agent", "antigravity"] | ["hook", "--agent", "gemini", "--native"]
+            if std::env::var("OWLR_SCAN").as_deref() == Ok("1") =>
+        {
+            return ExitCode::SUCCESS;
+        }
         ["hook", "--agent", "gemini", "--native"] => {
             antigravity::gemini::cli_hook();
             return ExitCode::SUCCESS;

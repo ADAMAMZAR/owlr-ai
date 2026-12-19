@@ -9,9 +9,10 @@ views. Browsing, filtering and searching use the displayed snapshot.
 
 Run **Owlr AI: Scan Project** or use **Start AI-Assisted Scan** on the map.
 In a multi-root workspace, choose **All repositories** or a single folder.
-Choose an installed agent and a model. Codex models come from
-the app server when available. Claude Code offers aliases and exact IDs.
-You can also enter a model ID. If the selected model advertises reasoning
+Choose [Codex, Claude Code or Gemini](#choosing-an-agent).
+Codex models come from the app server when available. Claude Code offers
+aliases and exact IDs. Both CLIs also accept a model ID you enter.
+If the selected model advertises reasoning
 levels, leave **Model default** selected or pick a level. Higher effort may
 increase latency and cost. Use **Review input** to inspect the initial
 request, follow-up instructions and each available evidence item.
@@ -28,6 +29,36 @@ configuration works for the whole team. Removing this section requires setup
 again. **Normal Scan**, Refresh and automatic snapshots run locally without
 an agent. On the map, **Scan** runs a Normal Scan. Its arrow offers
 **AI-Assisted Scan of changes** and **Full AI-Assisted Scan** only on request.
+
+**Last scan** shows the local date and time of the last scan you completed
+from the map or **Scan Project**. After a Normal Scan, **Last AI** shows the
+model and completion time of the last AI review. Opening the map and
+automatic snapshots leave these times unchanged.
+
+Select **AI scan history** to see completed reviews, newest first, for the
+selected repository or workspace. A joint scan appears once in the workspace.
+Each entry shows the agent, selected model, scan type, scope and any explicit
+reasoning effort. **Duration** runs from confirmation through validation,
+snapshot generation and display. **Tokens** adds up the usage reported by
+the provider across every request, including follow-ups. A joint review
+counts once across all repositories. The total can include cached tokens
+and does not indicate the amount billed.
+
+Missing values show as **Unavailable**. This includes earlier history entries
+and token counts for editor models, Desktop or any scan where a request
+lacks usage data. Automatic model selection and Desktop may leave the exact
+model unknown. Owlr stores these details locally in the editor's workspace
+state, without prompts or replies. Earlier scans and scans from other
+workspaces are unavailable.
+
+To start over, open the arrow beside **Scan** and choose **Reset Project Map…**.
+In a workspace, choose one repository or **All repositories**. Check the
+folders in the confirmation dialog. Reset removes the generated `assisted`
+section from each selected `.owlr/project.json` and keeps manual settings,
+source files and historical snapshots. If you share that file in Git, the
+reset appears as a local change. Reset clears the current scan time and
+keeps **AI scan history**. The map returns to **Set up Project Map**.
+No agent runs until you start and confirm a new assisted scan.
 
 Choose scope, agent, model and reasoning effort inside the map. **Review
 input** shows the exact starting prompt and the evidence available for
@@ -79,8 +110,68 @@ decides, a directory keeps the styles that Owlr read before reviews existed:
 NestJS, Next.js, FastAPI and Flutter. A setup from an earlier version lists
 its technologies and styles as not yet verified.
 
-The equivalent CLI flow uses a signed-in Codex or Claude Code installation
-with non-interactive support. On Windows, Owlr runs native executables only.
+### Choosing an agent
+
+The map checks for usable connections on each assisted scan. All three
+agents stay visible. A disabled option explains what Owlr could not find.
+Detection checks local installations and editor capabilities. The provider
+still checks your sign-in, model access and quota. Review the connection
+shown before starting. Owlr never retries a failed request on another account.
+
+| Agent | Connections in order of preference |
+| --- | --- |
+| Codex | Codex CLI, a native CLI bundled with Desktop or the Codex extension, then an editor model identified as Codex from OpenAI |
+| Claude Code | Claude Code CLI, a native CLI downloaded by Claude Desktop or bundled with the Claude Code extension, then an Anthropic Claude editor model |
+| Gemini | Antigravity (`agy` on PATH or the Google extension's backend), Gemini CLI, a Google Gemini editor model, then Antigravity Desktop |
+
+An editor extension can provide its agent without a separate installation.
+Owlr checks the installed extension for a compatible executable. A chat
+button alone cannot start an automated scan. The editor model API can
+answer directly without files, chat messages in a panel or tools.
+
+### Gemini in Antigravity IDE
+
+Open the Google Antigravity extension in the IDE or VS Code and sign in.
+After the extension sets up its local backend, choose **Gemini** and a
+model in Owlr. You do not need to install a separate CLI. Owlr checks PATH
+and then `~/.gemini/bin/agy` (`agy.exe` on Windows), even if your terminal
+cannot find the command. If the backend is still installing, reopen the scan
+after setup finishes. Owlr leaves the IDE settings and clipboard unchanged.
+
+Use **Review input** to inspect the evidence before confirming. For each
+request, Owlr starts a fresh Antigravity process in an empty directory.
+The prompt and answer travel through standard input and output. Owlr denies
+tool actions for the session, requests structured output when supported and
+validates the final answer locally. Antigravity may still load your hooks
+and MCP servers. Owlr ignores its own Google hooks during the scan.
+
+After each request, Owlr asks `agy` to remove only the new scan conversation
+from local history. The opening and final events must identify the same
+conversation, even if the request failed. Owlr never lists your chats or
+selects them by date. If the ID is uncertain or cleanup fails, the scan
+reports that a conversation may remain. An interrupted scan can also leave
+a conversation behind. This cleanup applies only to the `agy` connection.
+
+### Gemini in Antigravity Desktop
+
+Owlr uses Desktop only when it finds no automatic Gemini connection. Open
+the first selected repository in Desktop and select Gemini. For each round,
+Owlr opens a [prepared message](https://antigravity.google/press/) in the app.
+Check the repository and model, then press Enter. The link carries only
+delivery instructions and relative file names. The agent reads the reviewed
+prompt from `request.json` and writes `answer.json` in the same temporary
+`.owlr/scan-…` directory. Desktop may ask for file access or include extra
+context. Owlr waits up to two minutes per reply and removes the temporary
+files when it stops waiting. **Cancel scan** discards the draft. A message
+already sent can finish later and leave a file behind. Owlr never reuses it.
+
+### Command-line scans
+
+The equivalent CLI flow uses a signed-in Codex, Claude Code, Gemini CLI
+or Antigravity CLI installation with non-interactive support. Use `gemini`
+with model `auto` or a Gemini model ID, or `antigravity-cli` with a Gemini
+ID listed by `agy models`. On Windows, Owlr uses native binaries or runs
+the Gemini CLI npm entry point with Node.js. It never runs shell wrappers.
 Use a model ID available to your account and replace `ID` with the reviewed
 plan's identifier.
 
@@ -157,10 +248,11 @@ up to eight new results, relevant draft choices and local questions such as
 an unresolved router mount. A result is sent at most once. Byte limits
 bound the input Owlr supplies. The model's token usage and pricing vary.
 
-The agent runs in a temporary directory. Owlr accepts only supported
+External agent CLIs run in a temporary directory with tool restrictions.
+Antigravity Desktop uses its own permissions. Owlr accepts only supported
 categories, inventory indexes and mappings to observed parameter positions.
-It gives the agent no shell or file-reading tool. Rust checks the proposed
-positions against the definition and replays the convention at a matching
+Rust checks the proposed positions against the definition and replays
+the convention at a matching
 call site. Owlr saves no documentation excerpts, agent transcript or tool
 responses in the configuration. It rechecks the reviewed inputs before saving. Normal
 scans check for an actual literal request before considering a client hint.

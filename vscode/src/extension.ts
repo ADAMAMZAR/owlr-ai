@@ -33,6 +33,7 @@ import { registerSendTo } from "./send-to";
 import { owlrRunner, pruneSnapshots, StructureTracker } from "./structure";
 import { MapPanel, MapSource } from "./map-panel";
 import { ProjectScan, runScanCommand } from "./map-scan";
+import { ScanHistory } from "./map-scan-history";
 import { registerMapNavigation } from "./map-sidebar";
 import { matchWorkspace, workspaceId } from "./map-workspace";
 import { MapModel } from "./map-layout";
@@ -183,8 +184,10 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         });
     }
     const mapExecutable = () => resolveMapCli(extensionPath, context.extensionMode === vscode.ExtensionMode.Development);
+    const scanHistory = new ScanHistory(context.workspaceState, () => MapPanel.current?.scanActivityChanged(),
+        () => log.warn("Could not save Project Map scan history in this workspace."));
     const scans = new ProjectScan(() => mapSource.roots(),
-        (root, args, report) => runScanCommand(mapExecutable(), root, args, report), async (root, assisted) => {
+        (root, args, report, ask, binary) => runScanCommand(mapExecutable(), root, args, report, ask, binary), async (root, assisted) => {
             if (disposed || !vscode.workspace.isTrusted) return;
             const tracker = structures.get(root)?.tracker;
             if (tracker) {
@@ -204,9 +207,16 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             invalidateNavigation(root);
             MapPanel.current?.scanned(root, model);
         }, () => MapPanel.show(context.extensionUri, mapSource).scanUI,
-        async selected => { await MapPanel.current?.visit(selected.length > 1 ? workspaceId : selected[0].id); });
+        async selected => { await MapPanel.current?.visit(selected.length > 1 ? workspaceId : selected[0].id); },
+        root => {
+            loading.delete("manual:" + root);
+            stopStructure(root);
+            invalidateNavigation(root);
+            MapPanel.current?.invalidate(root, true);
+        }, scanHistory);
     const mapSource: MapSource = {
         preferences: context.workspaceState,
+        scanHistory,
         impacts,
         status: root => scans.status(root),
         scan: (root, mode) => scans.choose(root, mode),
@@ -247,7 +257,11 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         groups: root => groups.withStructure(root),
         matchedCommit: id => groups.matchedCommit(id),
         async refresh(root) {
-            if (await scans.status(root) === "ready") await structures.get(root)?.tracker.flush();
+            if (scans.isSaving(root) || await scans.status(root) !== "ready") return false;
+            const tracker = structures.get(root)?.tracker;
+            if (!tracker) return true;
+            await tracker.flush();
+            return !!await tracker.start();
         }
     };
     const ready = new Set<string>();

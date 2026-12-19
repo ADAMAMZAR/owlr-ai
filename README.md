@@ -105,9 +105,14 @@ filtered documentation excerpts and code structure to your agent's provider.
    extension asks. It installs the `owlr` CLI and runs `owlr init`, which adds
    Owlr's hooks and skill to the agents you select. [Setup](docs/setup.md)
    covers each platform, Codex hook review, Gemini and Antigravity.
-3. Run **Owlr AI: Scan Project**. The first scan of a repository asks your
-   agent to confirm its technologies and conventions. It can use substantial
-   tokens, so check **Review input** before you start it. Later scans are local.
+3. Run **Owlr AI: Scan Project**. Choose **Codex**, **Claude Code** or
+   **Gemini**. The map shows [how Owlr will contact each agent](docs/project-map.md#choosing-an-agent)
+   and explains why an unavailable option is disabled.
+   In Antigravity IDE, Owlr can use the Google extension's local backend
+   without a separate CLI installation. Choose the Gemini model in Owlr.
+   The first scan asks your agent to confirm the repository's technologies
+   and conventions. It can use substantial tokens, so check **Review input**
+   before you start it. Later scans are local.
 4. Click **Owlr AI (Off)** in the status bar and choose **Auto**. Open the map,
    turn on **Live Impact** and start a new agent session in the folder.
 

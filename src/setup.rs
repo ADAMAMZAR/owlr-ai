@@ -5,23 +5,12 @@ mod discovery;
 mod hooks;
 mod live;
 pub mod panel;
+pub(crate) mod scan;
 mod skill;
 pub mod wizard;
 
 use crate::ui;
 use std::{env, fs, io, process::ExitCode};
-
-/// Project Map only supports native, non-interactive CLI entry points.
-/// Never dispatch a shell shim or a path from a project configuration.
-pub(crate) fn map_agent(id: &str) -> Option<std::path::PathBuf> {
-    if !matches!(id, "codex" | "claude-code") {
-        return None;
-    }
-    discovery::AGENTS.into_iter().find(|agent| agent.id == id)?.discover_matching(|exe| {
-        exe.is_absolute() && (!cfg!(windows) ||
-            exe.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
-    })
-}
 
 /// Read-only discovery for the editor. Do not inspect hooks or start agent clients.
 /// `desktop` lists the detected agents whose executable comes from a desktop app.

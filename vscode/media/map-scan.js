@@ -89,21 +89,27 @@ window.createMapScan = function (send) {
             };
             tick();
             timer = setInterval(tick, 1000);
+            if (step.cancellable) button(actions, "Cancel scan", () => {
+                if (sent) return;
+                sent = true;
+                send({ type: "scanAnswer", serial, index: 0 });
+            });
             button(actions, "Keep working", hide);
         } else if (ended) {
-            focus = button(actions, kind === "done" ? "View map" : "Close", close, "scan-primary");
+            focus = button(actions, step.buttons?.[0] ?? (kind === "done" ? "View map" : "Close"), close, "scan-primary");
         } else {
             button(actions, "Cancel", () => reply({}));
             if (kind === "choice") {
                 const search = step.items.length > 8 ? add(body, "input") : undefined;
                 const list = add(body, "div", "", "scan-choices");
                 const choices = step.items.map((item, index) => {
-                    const b = button(list, "", () => reply({ index }), "scan-choice");
+                    const b = button(list, "", () => { if (!item.disabled) reply({ index }); }, "scan-choice");
+                    b.disabled = !!item.disabled;
                     add(b, "span", item.label);
                     if (item.description) add(b, "small", item.description);
                     return { b, text: (item.label + " " + (item.description || "")).toLowerCase() };
                 });
-                focus = search ?? choices[0]?.b;
+                focus = search ?? choices.find(({ b }) => !b.disabled)?.b;
                 if (search) {
                     search.type = "search";
                     search.placeholder = "Filter choices";

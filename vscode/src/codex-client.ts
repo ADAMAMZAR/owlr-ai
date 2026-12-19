@@ -72,8 +72,8 @@ export class CodexClient {
         process.on("close", () => { for (const finish of this.pending.values()) finish(); });
     }
 
-    static async open() {
-        const child = spawn(await executable(), ["app-server", "--stdio"], { cwd: os.homedir(), windowsHide: true });
+    static async open(binary?: string) {
+        const child = spawn(binary ?? await executable(), ["app-server", "--stdio"], { cwd: os.homedir(), windowsHide: true });
         const client = new CodexClient(child);
         try {
             await client.request("initialize", { clientInfo: { name: "owlr", version }, capabilities: { experimentalApi: true } });

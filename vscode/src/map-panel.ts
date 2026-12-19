@@ -11,6 +11,7 @@ import { cleanupReport } from "./map-cleanup";
 import { CrossLink, WorkspaceOverview, workspaceId } from "./map-workspace";
 import { isInside, workspaceFile } from "./workspace";
 import type { ScanStatus } from "./map-scan";
+import type { ScanHistory } from "./map-scan-history";
 import { ScanUI } from "./map-scan-ui";
 import type { ImpactLog } from "./map-impact";
 import { agentName } from "./map-marks";
@@ -18,8 +19,8 @@ import { gitMode, gitReport, readChanges, deletedSource, Changes } from "./map-g
 import { searchMap, searchPage } from "./map-search";
 
 /** Scan modes that the webview may ask for. Anything else opens the chooser. */
-export type ScanMode = "normal" | "changes" | "full";
-const scanModes: readonly ScanMode[] = ["normal", "changes", "full"];
+export type ScanMode = "normal" | "changes" | "full" | "reset";
+const scanModes: readonly ScanMode[] = ["normal", "changes", "full", "reset"];
 const bounded = (value: unknown, fallback: number, max: number) =>
     typeof value === "number" && Number.isSafeInteger(value) ? Math.min(max, Math.max(0, value)) : fallback;
 
@@ -54,6 +55,7 @@ export function openMapFile(uri: vscode.Uri, selection?: vscode.Range): Promise<
 /** Where the panel gets its snapshots, implemented by the extension. */
 export interface MapSource {
     preferences?: Pick<vscode.Memento, "get" | "update">;
+    scanHistory?: ScanHistory;
     impacts?: ImpactLog;
     matchedCommit?(id: string): string | undefined;
     status?(root: string): Promise<ScanStatus>;
@@ -67,8 +69,8 @@ export interface MapSource {
     snapshot(root: string, id: string): Promise<MapModel | undefined>;
     /** Change groups that have a structural diff, most recent first. */
     groups(root: string): { id: string; title: string; summary: string; before?: string; after?: string }[];
-    /** Takes a fresh snapshot of a root now. */
-    refresh(root: string): Promise<void>;
+    /** False if the root was skipped or its snapshot failed. */
+    refresh(root: string): Promise<boolean>;
 }
 
 export class MapPanel implements vscode.Disposable {
@@ -130,7 +132,21 @@ export class MapPanel implements vscode.Disposable {
             void this.panel.webview.postMessage({ type: "impactChanged", root: this.root });
     }
 
-    readonly scanUI = new ScanUI(step => this.panel.webview.postMessage(step));
+    private historyRoots() {
+        return this.source.roots().filter(r => this.root === workspaceId || r.id === this.root);
+    }
+
+    scanActivityChanged() {
+        if (this.ready && this.header?.root === this.root && this.source.scanHistory)
+            void this.panel.webview.postMessage({ type: "scanActivity", root: this.root,
+                activity: this.source.scanHistory.summary(this.historyRoots(), this.header.setup) });
+    }
+
+    readonly scanUI = new ScanUI(step => this.panel.webview.postMessage(step), async (message, detail) => {
+        // A webview message alone must never authorize removal of saved decisions.
+        const reset = "Reset Project Map";
+        return await vscode.window.showWarningMessage(message, { modal: true, detail }, reset) === reset;
+    });
 
     scanned(root: string, model: MapModel) {
         this.invalidate(root, true);
@@ -445,6 +461,11 @@ export class MapPanel implements vscode.Disposable {
                 if (typeof message.file === "string") return this.visit(message.root, {}, message.file);
                 this.selectRoot(message.root);
                 return this.update();
+            case "scanHistory": {
+                if (!this.root || message.root !== this.root || !this.source.scanHistory) return;
+                return this.panel.webview.postMessage({ type: "scanHistory", root: this.root,
+                    entries: this.source.scanHistory.entries(this.historyRoots()) });
+            }
             case "scan": {
                 if (!this.root || message.root !== this.root || message.revision !== this.revision) return;
                 const mode = scanModes.find(m => m === message.mode);
@@ -455,10 +476,14 @@ export class MapPanel implements vscode.Disposable {
                 const root = this.root;
                 this.refreshRequested = true;
                 try {
-                    if (root === workspaceId) {
-                        for (const r of this.source.roots()) await this.source.refresh(r.id);
-                    } else if (root) await this.source.refresh(root);
+                    const refreshed: string[] = [];
+                    for (const r of this.historyRoots()) {
+                        if (await this.source.refresh(r.id)) refreshed.push(r.id);
+                    }
                     await this.update();
+                    const loaded = refreshed.filter(id => this.cache.has(id));
+                    if (root === this.root && this.scanUI.active && loaded.length)
+                        await this.source.scanHistory?.record(loaded);
                 } finally {
                     // The scan button stops turning even when nothing changed on screen.
                     void this.panel.webview.postMessage({ type: "refreshed", root });
@@ -593,8 +618,9 @@ export class MapPanel implements vscode.Disposable {
         const prior = this.overview;
         if (!await this.loadWorkspace(roots, refresh, workspaceId) || !this.overview) return;
         if (prior === this.overview && this.scene && this.header?.root === workspaceId) return;
-        this.header = { root: workspaceId, roots, group: "", groups: [], summary: "",
-            info: this.overview.fileCount.toLocaleString("en-US") + " mapped files · " +
+        const setup = this.overview.pending.length === roots.length;
+        this.header = { root: workspaceId, roots, group: "", groups: [], summary: "", setup,
+            info: setup ? "The first scan requires an agent and model." : this.overview.fileCount.toLocaleString("en-US") + " mapped files · " +
                 (this.overview.warning || (this.overview.links.length ? this.overview.links.length + " possible HTTP matches · select a dashed link for evidence" : "Select a repository to explore")) };
         await this.draw();
     }
@@ -649,7 +675,8 @@ export class MapPanel implements vscode.Disposable {
         const retained = retain && previous?.startsWith("file:") && (!anchor || anchor === previous)
             && (this.view === "structure" ? !!this.explorer?.tree.has(previous.slice(5)) : Object.hasOwn(this.explorer?.graph.files ?? {}, previous.slice(5)));
         if (retained) reveal = previous!.slice(5);
-        let scene = this.root === workspaceId ? this.overview?.scene(this.size, this.locations.get(this.scope)?.page) : undefined;
+        let scene = this.root === workspaceId && !this.header.setup
+            ? this.overview?.scene(this.size, this.locations.get(this.scope)?.page) : undefined;
         if (this.explorer) {
             const { after, before } = this.explorer;
             const at = this.locations.get(this.scope) ?? {};
@@ -673,7 +700,8 @@ export class MapPanel implements vscode.Disposable {
         }
         this.scene = scene;
         return this.panel.webview.postMessage({
-            ...this.header, type: "state", revision: ++this.revision, searchable: !!this.explorer || this.root === workspaceId, anchor,
+            ...this.header, type: "state", revision: ++this.revision, searchable: !this.header.setup && (!!this.explorer || this.root === workspaceId), anchor,
+            activity: this.source.scanHistory?.summary(this.historyRoots(), this.header.setup),
             inspectable: true, workspace: this.root === workspaceId, filter: this.filter, retained,
             kinds: scene?.navigation?.at.infra ? [] : [...(this.explorer?.relations.kinds ?? [])].sort(),
             diagnostics: this.explorer?.after.diagnostics ?? [],
@@ -728,6 +756,7 @@ function html(webview: vscode.Webview, extension: vscode.Uri) {
 <link rel="stylesheet" href="${media("map-api.css")}">
 <link rel="stylesheet" href="${media("map-data.css")}">
 <link rel="stylesheet" href="${media("map-scan.css")}">
+<link rel="stylesheet" href="${media("map-scan-history.css")}">
 <title>Owlr Map</title>
 </head>
 <body>
@@ -748,6 +777,10 @@ function html(webview: vscode.Webview, extension: vscode.Uri) {
     </div>
   </div>
 </header>
+<div id="scan-activity" hidden>
+  <div id="scan-summary" role="status"></div>
+  <button id="scan-history" aria-haspopup="dialog" aria-controls="scan-history-dialog">AI scan history</button>
+</div>
 <nav id="navigation" aria-label="Map navigation" hidden>
   <button id="back" class="action" title="Back (Alt+Left)" aria-label="Back"></button>
   <div id="trail" role="group" aria-label="Breadcrumb"></div>
@@ -794,7 +827,16 @@ function html(webview: vscode.Webview, extension: vscode.Uri) {
 </main>
 <footer><div id="map-actions" hidden></div><span id="info"></span><span id="counts"></span></footer>
 <dialog id="scan-dialog" aria-labelledby="scan-title"></dialog>
+<dialog id="scan-history-dialog" aria-labelledby="scan-history-title">
+  <div class="history-heading">
+    <h2 id="scan-history-title">AI scan history</h2>
+    <button id="scan-history-close" aria-label="Close scan history" title="Close (Escape)"></button>
+  </div>
+  <div class="history-note">Completed AI scans in this workspace · Local time</div>
+  <div id="scan-history-list" tabindex="0"></div>
+</dialog>
 <script nonce="${nonce}" src="${media("map-scan.js")}"></script>
+<script nonce="${nonce}" src="${media("map-scan-history.js")}"></script>
 <script nonce="${nonce}" src="${media("map-tools.js")}"></script>
 <script nonce="${nonce}" src="${media("map-inspector.js")}"></script>
 <script nonce="${nonce}" src="${media("map-brands.js")}"></script>
