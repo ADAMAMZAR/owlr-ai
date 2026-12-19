@@ -8,6 +8,7 @@
   accepted choices before it checks the setup, lists files or writes `--out`.
 - Mermaid ER diagrams show tables such as `order-items` and
   `n_order_2ditems` as separate entities instead of merging them into one.
+- Project Map now reads SQL enum values such as `'can''t'` as a single value, `can't`.
 
 ## 0.1.29 - 2026-12-18
 

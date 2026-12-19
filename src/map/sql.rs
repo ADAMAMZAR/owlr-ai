@@ -68,14 +68,21 @@ pub(super) fn tokenize(sql: &str) -> Vec<Token> {
             i += 2;
         } else if matches!(c, '"' | '`' | '\'') || (c == '[' && chars.get(i + 1) != Some(&']')) {
             let close = if c == '[' { ']' } else { c };
-            let start = i + 1;
-            i = start;
-            while i < chars.len() && chars[i] != close {
+            let mut text = String::new();
+            i += 1;
+            while let Some(&ch) = chars.get(i) {
                 i += 1;
+                if ch == close {
+                    if c != '\'' || chars.get(i) != Some(&close) {
+                        break;
+                    }
+                    // Two single quotes encode one apostrophe in a string literal.
+                    i += 1;
+                }
+                text.push(ch);
             }
             let kind = if c == '\'' { Kind::Text } else { Kind::Quoted };
-            tokens.push(Token { text: chars[start..i.min(chars.len())].iter().collect(), kind, line });
-            i += 1;
+            tokens.push(Token { text, kind, line });
         } else if c.is_alphanumeric() || c == '_' || c == '$' {
             let start = i;
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$') {
@@ -573,6 +580,18 @@ CREATE UNIQUE INDEX folded ON users (lower(email));"#,
         assert!(is_schema_file("apps/api/prisma/migrations/0001_init/migration.sql"));
         assert!(is_schema_file("db/schema.sql"));
         assert!(!is_schema_file("scripts/seed.sql"));
+    }
+
+    #[test]
+    fn doubled_apostrophes_stay_inside_enum_values() {
+        let mut replay = Replay::default();
+        replay.apply(
+            "m/0001/migration.sql",
+            r#"CREATE TYPE "Mood" AS ENUM ('can''t', 'say''--;''', 'ready');
+CREATE TABLE "Log" (mood "Mood");"#,
+        );
+        assert_eq!(replay.enums["Mood"], ["can't", "say'--;'", "ready"]);
+        assert_eq!(replay.tables["Log"].line, 2);
     }
 
     #[test]
