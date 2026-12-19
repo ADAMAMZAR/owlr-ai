@@ -790,3 +790,44 @@ fn unknown_formats_and_views_are_rejected_before_a_scan() {
         assert!(!map(root, &["--format", "mermaid", "--view", view]).is_empty(), "{view}");
     }
 }
+
+#[test]
+fn only_real_fetch_calls_link_to_known_routes() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    write(root, &[
+        ("package.json", r#"{"dependencies":{"express":"^4"}}"#),
+        (
+            "server.js",
+            r#"
+const express = require('express');
+const app = express();
+app.get('/old', oldHandler);
+app.get('/sample', sampleHandler);
+app.get('/multi', multiHandler);
+app.get('/live', liveHandler);
+"#,
+        ),
+        (
+            "client.ts",
+            r#"
+// fetch('/old')
+const example = "fetch('/sample')"
+/*
+fetch('/multi')
+*/
+prefetch('/old');
+await fetch('/live');
+"#,
+        ),
+    ]);
+
+    let model: Value = serde_json::from_slice(&map(root, &["."])).unwrap();
+    let calls: Vec<_> = model["clientCalls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| (call["line"].as_u64(), call["path"].as_str(), call["route"].as_str()))
+        .collect();
+    assert_eq!(calls, [(Some(8), Some("/live"), Some("GET /live"))]);
+}

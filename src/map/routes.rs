@@ -3,7 +3,7 @@
 use super::{
     model::{ClientCall, Route},
     pages::app_path,
-    scan::{Project, is_identifier, normalize_target, path_matches, string_at},
+    scan::{Project, is_identifier, path_matches},
 };
 
 pub(super) mod fastapi;
@@ -86,30 +86,7 @@ fn next_handlers(project: &Project, file: &str, text: &str) -> Vec<Route> {
 
 /// `fetch(url, { method })` calls whose URL is a path on some API.
 pub fn client_calls(file: &str, text: &str) -> Vec<ClientCall> {
-    let mut calls = Vec::new();
-    let (mut previous, mut line) = (0, 1);
-    for (at, _) in text.match_indices("fetch(") {
-        if text[..at].ends_with(|c: char| is_identifier(c) || c == '.') && !text[..at].ends_with("window.") {
-            continue;
-        }
-        let start = at + "fetch(".len();
-        let start = start + text[start..].len() - text[start..].trim_start().len();
-        let Some((raw, after)) = string_at(text, start) else { continue };
-        let Some(path) = normalize_target(raw) else { continue };
-        let end = call_end(text, after);
-        let method = text[after..end]
-            .find("method:")
-            .and_then(|m| {
-                let value = after + m + "method:".len();
-                let value = value + text[value..].len() - text[value..].trim_start().len();
-                string_at(text, value).map(|(s, _)| s.to_ascii_uppercase())
-            })
-            .unwrap_or_else(|| "GET".to_string());
-        line += text[previous..at].matches('\n').count();
-        previous = at;
-        calls.push(ClientCall { file: file.to_string(), line, method, path, route: None });
-    }
-    calls
+    super::typescript::client_calls(file, text)
 }
 
 /// Links each call to the route it requests.
@@ -136,31 +113,6 @@ pub fn resolve_calls(calls: &mut [ClientCall], routes: &[Route]) {
     }
 }
 
-/// Offset of the parenthesis that closes the call whose arguments continue at `from`.
-fn call_end(text: &str, from: usize) -> usize {
-    let mut depth = 1;
-    let mut chars = text[from..].char_indices();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return from + i;
-                }
-            }
-            '\'' | '"' | '`' => {
-                for (_, d) in chars.by_ref() {
-                    if d == c {
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    text.len()
-}
 
 #[cfg(test)]
 mod tests {
@@ -193,5 +145,27 @@ mod tests {
         let text = "await fetch(`${API}/cart/items/${id}`, {\n  method: 'DELETE',\n  headers: h(),\n});\nconst r = await fetch(`${API}/products`, { cache: 'no-store' });\nprefetch('/x');";
         let calls: Vec<_> = client_calls("a.ts", text).into_iter().map(|c| format!("{} {} {}", c.line, c.method, c.path)).collect();
         assert_eq!(calls, ["1 DELETE /cart/items/*", "5 GET /products"]);
+    }
+
+    #[test]
+    fn skips_fetch_calls_in_comments_and_strings() {
+        let text = concat!(
+            "// fetch('/old')\n",
+            "const example = \"fetch('/sample')\";\n",
+            "const single = 'fetch(\"/single\")';\n",
+            "const templ = `fetch('/template')`;\n",
+            "/*\n",
+            "fetch('/multi')\n",
+            "*/\n",
+            "await fetch('/live');\n",
+            "window.fetch('/window', { method: 'post' });\n",
+            "prefetch('/ignored');\n",
+            "api.fetch('/ignored-member');\n",
+        );
+        let calls: Vec<_> = client_calls("a.ts", text)
+            .into_iter()
+            .map(|c| format!("{} {} {}", c.line, c.method, c.path))
+            .collect();
+        assert_eq!(calls, ["8 GET /live", "9 POST /window"]);
     }
 }

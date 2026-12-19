@@ -20,6 +20,8 @@
   Antigravity history when using `agy`. The scan reports any uncertainty
   about cleanup.
 - Playback status-bar controls (typing speed, pause/resume and skip) now expose descriptive screen reader labels that update with the current speed and pause state.
+- Ignore `fetch(...)` examples inside JavaScript and TypeScript comments and
+  string literals when scanning client API calls in Project Map.
 
 ## 0.1.30 - 2026-12-19
 

@@ -5,9 +5,9 @@
 //! reviews existed.
 use super::{
     extractors::active,
-    model::Route,
+    model::{ClientCall, Route},
     routes::js,
-    scan::{Project, has_extension},
+    scan::{Project, has_extension, normalize_target},
 };
 use std::collections::BTreeMap;
 use tree_sitter::{Node, Parser};
@@ -882,6 +882,84 @@ fn prefixes(project: &Project, units: &BTreeMap<String, Unit>) -> js::Prefixes {
         }
     }
     prefixes
+}
+
+/// `fetch(url, { method })` and `window.fetch(...)` calls from the syntax tree.
+pub(super) fn client_calls(file: &str, text: &str) -> Vec<ClientCall> {
+    if !text.contains("fetch") {
+        return Vec::new();
+    }
+    let lang = language(file).unwrap_or_else(|| tree_sitter_typescript::LANGUAGE_TSX.into());
+    let mut parser = Parser::new();
+    if parser.set_language(&lang).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(text, None) else {
+        return Vec::new();
+    };
+    let f = File { text };
+    let mut calls = Vec::new();
+    walk(tree.root_node(), &mut |n| {
+        if n.kind() != "call_expression" {
+            return;
+        }
+        let (Some(callee), Some(args)) = (
+            n.child_by_field_name("function").map(bare),
+            n.child_by_field_name("arguments"),
+        ) else {
+            return;
+        };
+        let is_fetch = match callee.kind() {
+            "identifier" => f.text(callee) == "fetch",
+            "member_expression" => {
+                let object = callee.child_by_field_name("object").map(bare);
+                let property = callee.child_by_field_name("property");
+                object.is_some_and(|o| o.kind() == "identifier" && f.text(o) == "window")
+                    && property.is_some_and(|p| p.kind() == "property_identifier" && f.text(p) == "fetch")
+            }
+            _ => false,
+        };
+        if !is_fetch {
+            return;
+        }
+        let mut args = children(args);
+        let Some(first) = args.next().map(bare) else {
+            return;
+        };
+        let raw = match first.kind() {
+            "string" | "template_string" => {
+                let raw = f.text(first);
+                let Some(inner) = raw.get(1..raw.len().saturating_sub(1)) else { return };
+                inner
+            }
+            _ => return,
+        };
+        let Some(path) = normalize_target(raw) else {
+            return;
+        };
+        let method = args
+            .next()
+            .map(bare)
+            .filter(|o| o.kind() == "object")
+            .and_then(|options| {
+                children(options).find_map(|p| {
+                    (p.kind() == "pair"
+                        && p.child_by_field_name("key")
+                            .is_some_and(|k| matches!(f.text(k), "method" | "'method'" | "\"method\"")))
+                        .then(|| p.child_by_field_name("value").and_then(|v| f.string(v)))
+                        .flatten()
+                })
+            })
+            .map_or_else(|| "GET".to_owned(), |s| s.to_ascii_uppercase());
+        calls.push(ClientCall {
+            file: file.to_owned(),
+            line: line(n),
+            method,
+            path,
+            route: None,
+        });
+    });
+    calls
 }
 
 /// NestJS routes of one file, for tests elsewhere.
