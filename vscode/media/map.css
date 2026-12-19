@@ -123,6 +123,8 @@ select { min-width: 0; max-width: 160px; padding: 0 6px; text-overflow: ellipsis
 .legend .l-removed::before { border-color: var(--removed); border-style: dashed; }
 main { position: relative; flex: 1; background: radial-gradient(circle, color-mix(in srgb, var(--text) 18%, transparent) .8px, transparent 1px) center / 16px 16px var(--canvas); }
 #canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; user-select: none; touch-action: none; }
+/* Panels narrow the area for Fit and navigation without resizing the observed SVG. */
+#fit-area { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
 #canvas.dragging { cursor: grabbing; }
 #empty { position: absolute; top: 40%; width: 100%; text-align: center; color: var(--muted); }
 #setup {

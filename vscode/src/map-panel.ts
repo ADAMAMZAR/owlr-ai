@@ -126,10 +126,10 @@ export class MapPanel implements vscode.Disposable {
     }
 
     /** Open tools ask for a new Live Impact report. */
-    impactChanged(root: string) {
+    impactChanged(root: string, reconciled = false) {
         // Live Impact shows the work in every folder of the workspace.
         if (this.root && this.source.impacts && this.source.roots().some(r => r.id === root))
-            void this.panel.webview.postMessage({ type: "impactChanged", root: this.root });
+            void this.panel.webview.postMessage({ type: "impactChanged", root: this.root, reconciled });
     }
 
     private historyRoots() {
@@ -801,6 +801,7 @@ function html(webview: vscode.Webview, extension: vscode.Uri) {
 <main>
   <div id="map-loading" role="status" hidden></div>
   <button id="scan-resume" hidden></button>
+  <div id="fit-area" aria-hidden="true"></div>
   <svg id="canvas" role="group" aria-label="Project map"><defs>${["same", "added", "removed", "changed", "highlight"].map(arrow).join("")}</defs><g id="viewport"></g></svg>
   <div id="empty" role="status" hidden></div>
   <section id="setup" aria-labelledby="setup-title" hidden>

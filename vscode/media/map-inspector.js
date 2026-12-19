@@ -3,14 +3,19 @@ window.createMapInspector = function (send, scope, reveal, focus, elements, navi
     const panel = document.getElementById("inspector");
     const content = document.getElementById("inspector-body");
     const dismiss = document.getElementById("dismiss");
-    let selection;
+    let selection, restoringFocus = false;
     function close(restore = false) {
         const card = elements.get(selection?.id);
         card?.classList.remove("selected-card");
         panel.hidden = true;
         selection = undefined;
         highlight?.();
-        if (restore) card?.focus({ preventScroll: true });
+        if (restore && card) {
+            // Focus fires synchronously. Returning to the opener is not a request to reveal it.
+            restoringFocus = true;
+            try { card.focus({ preventScroll: true }); }
+            finally { restoringFocus = false; }
+        }
     }
     function request(offset = 0, filter = "") {
         if (!selection) return;
@@ -154,5 +159,5 @@ window.createMapInspector = function (send, scope, reveal, focus, elements, navi
             close(true);
         }
     });
-    return { select, render, close, current: () => selection };
+    return { select, render, close, current: () => selection, get restoringFocus() { return restoringFocus; } };
 };

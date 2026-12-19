@@ -51,7 +51,8 @@ export class Removals {
             for (const file of files) {
                 const absolute = path.join(root, file);
                 // A save that replaces a file deletes it for a moment.
-                if (!await this.exists(absolute)) this.remove(root, worker.id, absolute, worker.agent, worker.session, time);
+                if (!await this.exists(absolute) && !this.impacts.reversing(root, absolute))
+                    this.remove(root, worker.id, absolute, worker.agent, worker.session, time);
             }
         }
     }

@@ -118,7 +118,9 @@ open **Analysis coverage** for unresolved mounts and access checks.
 declared routes and candidate screens. Tabs follow the contents of the
 selected repository. For example, **Commands** appears when Owlr detects
 subcommands in either snapshot. In the footer, the **Live Impact** layer colours
-observed agent activity on the map. **Last AI Changes** lists that activity,
+observed agent activity on the map. **Last AI Changes** lists that activity.
+Both update automatically after Undo and Redo, including unsaved edits.
+Choose **Latest prompt** or **Entire chat** to review the remaining changes.
 **Git** compares local files, staged changes or the last commit, and
 **Cleanup** highlights files worth reviewing for removal. **Find in map**
 searches components, services, databases, endpoints and files together.

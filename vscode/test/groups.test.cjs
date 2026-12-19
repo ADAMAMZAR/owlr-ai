@@ -96,7 +96,9 @@ test("Last AI Changes scopes stored groups, mixed edits and the last badge to op
     });
     const { Groups } = require("../out/groups");
     mock.mock.restore();
-    const tree = new Groups({ get: (key, fallback) => key === "modificationGroups.v1" ? history : fallback, update() {} }, () => 1);
+    const undone = new Set();
+    const tree = new Groups({ get: (key, fallback) => key === "modificationGroups.v1" ? history : fallback, update() {} }, () => 1,
+        (id, agent, file) => id === "both" && agent === "Codex" && undone.has(file));
     const ids = () => tree.getChildren().map(group => group.id);
     assert.deepEqual(ids(), ["both"]);
     assert.deepEqual(tree.getChildren(history[2]), [local]);
@@ -123,6 +125,13 @@ test("Last AI Changes scopes stored groups, mixed edits and the last badge to op
     assert.equal(tree.getChildren(history[0])[0].kind, "structure");
     assert.equal(tree.getTreeItem(history[0]).description, "1 file");
     assert.equal(tree.getTreeItem(history[0]).label, "(last) Other project");
+    undone.add(path.join(first, "index.ts"));
+    assert.deepEqual(tree.getChildren(history[2]), [other]);
+    assert.equal(tree.getTreeItem(history[2]).description, "Codex · 1 file");
+    undone.add(path.join(second, "index.ts"));
+    assert.deepEqual(ids(), ["foreign"]);
+    undone.clear();
+    assert.deepEqual(tree.getChildren(history[2]), [local, other]);
 
     // A single prompt can edit files in more than one folder, in either order.
     const change = prefix => ({ before: prefix + "0", after: prefix + "1", summary: prefix, lines: ["+ " + prefix] });

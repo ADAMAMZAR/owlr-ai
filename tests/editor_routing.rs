@@ -195,6 +195,9 @@ fn gemini_cli_emits_reads_and_successful_edits_only_in_its_workspace() {
         "edit.txt",
         json!({"error":{"message":"failed"}}),
     );
+    send("BeforeTool", "write_file", "new.txt", Value::Null);
+    fs::write(root.join("new.txt"), "").unwrap();
+    send("AfterTool", "write_file", "new.txt", json!({}));
     hook(
         home,
         root,
@@ -205,9 +208,9 @@ fn gemini_cli_emits_reads_and_successful_edits_only_in_its_workspace() {
         }),
     );
     let events = vs.finish();
-    assert_eq!(events.len(), 3);
+    assert_eq!(events.len(), 4);
     assert_eq!(
-        events[2],
+        events[3],
         json!({
             "version":1, "kind":"lifecycle", "phase":"turnEnd", "agent":"gemini",
             "session_id":"cli-session", "cwd":root
@@ -219,6 +222,10 @@ fn gemini_cli_emits_reads_and_successful_edits_only_in_its_workspace() {
     assert_eq!(events[1]["session_id"], "cli-session");
     assert_eq!(events[1]["before"], "before");
     assert_eq!(events[1]["text"], "after");
+    assert_eq!(events[1]["added"], false);
+    assert_eq!(events[2]["added"], true);
+    assert_eq!(events[2]["before"], "");
+    assert_eq!(events[2]["text"], "");
     assert!(!events[1].to_string().contains("gemini-response-sentinel"));
 }
 

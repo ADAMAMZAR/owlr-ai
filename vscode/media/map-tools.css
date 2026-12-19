@@ -136,11 +136,13 @@
 .node[data-impact=intent] > .shape { stroke-dasharray: 3 2; }
 #map-tools:not([hidden]) ~ #inspector.on-left { left: auto; right: 12px; }
 @media (min-width: 760px) {
-    main:has(#map-tools:not([hidden])) #canvas { left: 340px; width: calc(100% - 340px); }
+    main:has(#map-tools:not([hidden])) #fit-area { left: 340px; }
+    main:has(#inspector:not([hidden])) #fit-area { right: 350px; }
+    main:has(#map-tools[hidden]):has(#inspector.on-left:not([hidden])) #fit-area { left: 350px; right: 0; }
 }
 @media (max-width: 759px) {
     #map-tools { width: auto; right: 12px; top: auto; max-height: 42%; }
-    main:has(#map-tools:not([hidden])) #canvas { height: calc(58% - 52px); }
+    main:has(#map-tools:not([hidden])) #fit-area { bottom: calc(42% + 56px); }
 }
 @media (max-width: 650px) {
     #map-actions button { padding-inline: 3px; }

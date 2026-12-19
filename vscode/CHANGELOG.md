@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Project Map and **Last AI Changes** now follow Undo and Redo for Gemini,
+  Claude Code and Codex. Restoring a file clears its current change and any
+  dependent highlights it alone caused. Partial reversals update verified
+  line totals for the prompt and the chat.
+- Project Map keeps its position and zoom when you open, switch or close
+  **Last AI Changes**, **Git**, **Cleanup**, **API info** or the **Inspector**.
+  **Fit to window** uses the space left by the open panels.
 - Project Map shows the last scan time and selected AI model. Open **AI scan
   history** for completed reviews, their duration and the total token count
   when the provider reports usage for every request.

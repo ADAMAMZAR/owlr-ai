@@ -1,11 +1,12 @@
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import * as path from "node:path";
 import { RecentCache } from "./cache";
 import type { CodexTurns } from "./codex-turns";
 import { Origin, providerName } from "./follow";
 import { absent, deletedPaths, ImpactLog, Operation, Contents } from "./map-impact";
-import { diffLines, FileChange, LineEdit, resolveEdits, textLines, toolChanges } from "./patch";
+import { fingerprint } from "./map-residual";
+import { diffLines, dispatchSnapshot, FileChange, LineEdit, normalizeFileText, resolveEdits, textLines, toolChanges } from "./patch";
 import { futureFile, workspaceFile } from "./workspace";
 
 type Event = ReturnType<typeof JSON.parse>;
@@ -13,13 +14,7 @@ type Touch = (root: string, task: string, file: string, agent: string, operation
 /** Pieces of the same edit this close together are one preparation. */
 const sameIntentMs = 30_000;
 
-/** A short digest of a text, to tell whether a file came back to its earlier content.
- * Line endings and a final newline do not count. */
-export function fingerprint(text: string) {
-    const lines = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").split("\n");
-    while (lines.at(-1) === "") lines.pop();
-    return createHash("sha256").update(lines.join("\n")).digest("base64url").slice(0, 22);
-}
+export { fingerprint };
 
 /** The text before a set of edits, from the text after them. */
 export function previousText(text: string, edits: LineEdit[]) {
@@ -58,11 +53,24 @@ export async function removedFiles(root: string, cwd: string, event: Event, root
 /** Feeds Live Impact with the work of every agent. What opens in the editor
  * depends on Follow, on typing and on unsaved files. This does not. */
 export class ImpactRecorder {
+    private readonly geminiTurns = new RecentCache<string | undefined>(64);
     private readonly calls = new RecentCache<true>(1024);
     private readonly intents = new RecentCache<number>(1024);
     private readonly reporters = new RecentCache<string>(4096);
 
     constructor(private readonly roots: () => Iterable<string>, private readonly impacts: ImpactLog, private readonly touch: Touch) {}
+
+    /** Gemini provides a conversation and Stop, but no prompt id. Give all
+     * reads and writes until Stop the same id, including the Explorer group. */
+    identify(event: Event, origin: Origin) {
+        if (origin.agent !== "gemini" || !origin.session) return;
+        if (event.kind === "lifecycle" && ["sessionEnd", "turnEnd"].includes(event.phase)) {
+            this.geminiTurns.set(origin.session, undefined);
+        } else if (event.kind === "preview" || event.kind === "snapshotEdit") {
+            event.turn_id ||= this.geminiTurns.get(origin.session) ?? randomUUID();
+            this.geminiTurns.set(origin.session, event.turn_id);
+        }
+    }
 
     /** `from` is the folder whose listener reported the event, `root` the one that owns the file. */
     private record(from: string, root: string, origin: Origin, task: string, file: string, agent: string, operation: Operation,
@@ -90,9 +98,8 @@ export class ImpactRecorder {
             return;
         }
         if (event.kind === "snapshotEdit") {
-            if (typeof event.path !== "string" || !path.isAbsolute(event.path) || typeof event.before !== "string") return;
-            return this.change(root, root, { path: event.path, added: false, hunks: [], before: event.before.replace(/^﻿/, "") },
-                agent, origin, origin.agent + "/" + origin.session);
+            await dispatchSnapshot(event, change => this.change(root, root, change, agent, origin, task));
+            return;
         }
         if (!succeeded(event)) return;
         // Project and user hooks can both report one call, also to two folders.
@@ -116,9 +123,11 @@ export class ImpactRecorder {
         const key = task + "\n" + target.file, reporter = this.reporters.get(key);
         if (reporter && reporter !== source) return;
         this.reporters.set(key, source);
-        const text = (value: string) => value.replace(/^﻿/, "").replace(/\r\n/g, "\n");
-        const disk = await readFile(target.file, "utf8").then(text, () => undefined);
-        if (disk === undefined || (change.before !== undefined && text(change.before) === disk)) return;
+        // A later save or Undo may already have replaced a snapshot's result.
+        // Record its actual endpoints; the observer compares the live version.
+        const disk = change.before !== undefined && change.expectedText !== undefined ? normalizeFileText(change.expectedText)
+            : await readFile(target.file, "utf8").then(normalizeFileText, () => undefined);
+        if (disk === undefined || (!change.added && change.before !== undefined && normalizeFileText(change.before) === disk)) return;
         const current = textLines(disk);
         // A change reported as two full texts has no hunks to place: compare the texts.
         const { edits, complete } = change.before !== undefined && !change.hunks.length && !change.added
@@ -126,7 +135,7 @@ export class ImpactRecorder {
         const before = change.added ? absent : change.before !== undefined ? fingerprint(change.before)
             : complete ? fingerprint(previousText(disk, edits)) : undefined;
         this.record(root, target.root, origin, task, target.file, source, change.added ? "added" : "edited", complete ? edits : undefined,
-            { before, after: fingerprint(disk), lines: current.length, current });
+            { before, after: fingerprint(disk), lines: change.added && !complete ? undefined : current.length, current });
     }
 
     /** An edit that an agent is still writing. Called for every piece of it. */

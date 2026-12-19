@@ -112,6 +112,7 @@ class FakeElement {
 function loadMapWebview() {
     const elements = new Map([
         ["canvas", new FakeElement("svg", "canvas")],
+        ["fit-area", new FakeElement("div", "fit-area")],
         ["viewport", new FakeElement("g", "viewport")],
         ["tabs", new FakeElement("nav", "tabs")],
         ["map-actions", new FakeElement("div", "map-actions")],
@@ -161,6 +162,7 @@ function loadMapWebview() {
         ["follow", new FakeElement("button", "follow")]
     ]);
     elements.get("scan-menu").hidden = true;
+    elements.get("fit-area").getBoundingClientRect = () => elements.get("canvas").getBoundingClientRect();
     elements.get("canvas").appendChild(elements.get("viewport"));
     for (const dialog of [elements.get("scan-dialog"), elements.get("scan-history-dialog")]) {
         dialog.showModal = () => { dialog.open = true; };
@@ -482,8 +484,12 @@ test("the API canvas loads only visible rows on zoom and rejects stale replies",
     assert.match(rows()[0].getAttribute("aria-label"), /DELETE \/orders/);
     rows()[0].dispatch("keydown", { key: " ", stopPropagation() {} });
     assert.equal(posted.at(-1).at.catalog, "api");
+    const camera = canvas.getAttribute("transform");
     elements.get("api-toggle").click();
     assert.equal(elements.get("api-info").hidden, true);
+    assert.equal(canvas.getAttribute("transform"), camera);
+    elements.get("api-toggle").click();
+    assert.equal(canvas.getAttribute("transform"), camera);
 });
 
 function loadPanel() {
@@ -838,6 +844,30 @@ test("a click or Space inspects, the arrow and Enter explore, stale inspector re
     assert.deepEqual(posted.at(-1).at, node.target);
 });
 
+test("closing the inspector after panning away restores focus without moving the map", () => {
+    const { elements, posted, window } = loadMapWebview();
+    const node = { id: "m:lib", label: "lib", kind: "module", module: "lib", status: "same", x: 0, y: 0, w: 200, h: 60 };
+    window.emitMessage({ type: "state", revision: 1, inspectable: true, root: "a", roots: [], group: "",
+        view: "architecture", views: [], groups: [], scene: { width: 250, height: 100, groups: [], edges: [], nodes: [node] } });
+    const viewport = elements.get("viewport"), svg = elements.get("canvas");
+    const card = viewport.querySelector('[data-id="m:lib"]');
+    let focused = false;
+    card.addEventListener("focus", () => { focused = true; });
+    card.dispatch("keydown", { key: " " });
+    window.emitMessage({ ...posted.at(-1), type: "details", data: require("../out/map-relations").details("lib") });
+    assert.equal(elements.get("inspector").hidden, false);
+    svg.dispatch("pointerdown", { clientX: 100, clientY: 100, pointerId: 1 });
+    svg.dispatch("pointermove", { clientX: -900, clientY: 100 });
+    svg.dispatch("pointerup");
+    const before = viewport.getAttribute("transform");
+    elements.get("dismiss").click();
+    assert.equal(focused, true);
+    assert.equal(viewport.getAttribute("transform"), before);
+    card.dispatch("blur");
+    card.focus();
+    assert.notEqual(viewport.getAttribute("transform"), before, "keyboard navigation still reveals off-screen cards");
+});
+
 test("the footer hides warning badges, the inspector keeps listing warnings, also after a redraw", () => {
     const { elements, posted, window } = loadMapWebview();
     const node = { id: "pkg:web", label: "web", kind: "package", target: { pkg: "web" },
@@ -999,6 +1029,7 @@ test("map panel HTML exposes the SVG as a group container instead of a single im
     const createdHtml = html();
 
     assert.match(createdHtml, /<svg id="canvas" role="group" aria-label="Project map">/);
+    assert.match(createdHtml, /<div id="fit-area" aria-hidden="true"><\/div>/);
     assert.doesNotMatch(createdHtml, /<svg[^>]*id="canvas"[^>]*role="img"/);
     assert.match(createdHtml, /<nav id="tabs" aria-label="Views"><\/nav>/);
     assert.match(createdHtml, /<button class="action" id="fit"/);
@@ -1264,6 +1295,70 @@ test("highlight follows pointer and keyboard focus, including across live redraw
     assert.equal(viewport.findAll(el => el.classList.contains("highlight")).length, 0);
 });
 
+test("map sidebars never resize the SVG observed by the layout engine", () => {
+    for (const file of ["map-tools.css", "map-api.css"]) {
+        const css = readFileSync(path.resolve(__dirname, "../media", file), "utf8");
+        assert.doesNotMatch(css, /:has\([^{}]+#canvas\s*\{/);
+    }
+});
+
+test("opening, switching and closing lists preserves both automatic and manual framing", async () => {
+    const { elements, viewport, window, data, posted } = interactiveMap();
+    const { changes, git, cleanup, live } = footer(elements);
+    const tools = elements.get("map-tools"), svg = elements.get("canvas");
+    const camera = () => viewport.getAttribute("transform");
+    const refresh = () => window.emitMessage({ ...data, searchable: true });
+    elements.get("fit-area").getBoundingClientRect = () => tools.hidden ? svg.getBoundingClientRect()
+        : { left: 340, width: 460, height: 600 };
+    refresh();
+    for (const manual of [false, true]) {
+        if (manual) {
+            live.click();
+            elements.get("zoom-in").click();
+            svg.dispatch("pointerdown", { clientX: 45, clientY: 67, pointerId: 1 });
+            svg.dispatch("pointermove", { clientX: 145, clientY: 110 });
+            svg.dispatch("pointerup");
+        }
+        const before = camera();
+        posted.length = 0;
+        for (const button of [changes, git, cleanup, cleanup, git, git, changes, changes]) {
+            button.click();
+            assert.equal(camera(), before);
+            refresh();
+            window.resize(); // A pending observer notification for the already fitted canvas.
+            assert.equal(camera(), before);
+        }
+        assert.equal(tools.hidden, true);
+        await new Promise(resolve => setTimeout(resolve, 120));
+        assert.ok(!posted.some(m => m.type === "size" || m.type === "impactMode"));
+    }
+});
+
+test("Fit and search use the space beside or above a list without moving the canvas on close", () => {
+    const { elements, viewport, window, data } = interactiveMap();
+    window.emitMessage({ ...data, searchable: true });
+    const { git } = footer(elements), area = elements.get("fit-area");
+    const camera = () => viewport.getAttribute("transform");
+    const whole = camera();
+    git.click();
+    area.getBoundingClientRect = () => ({ left: 340, width: 460, height: 600 });
+    const search = elements.get("search");
+    search.value = "Users";
+    search.dispatch("input");
+    assert.equal(camera(), "translate(475,260) scale(1)");
+    elements.get("fit").click();
+    assert.equal(elements.get("scale").textContent, "38%");
+    assert.match(camera(), /^translate\(340,/);
+    area.getBoundingClientRect = () => ({ left: 0, width: 800, height: 202 });
+    elements.get("fit").click();
+    assert.equal(camera(), "translate(100,26) scale(0.5)");
+    git.click();
+    area.getBoundingClientRect = () => elements.get("canvas").getBoundingClientRect();
+    assert.equal(camera(), "translate(100,26) scale(0.5)");
+    elements.get("fit").click();
+    assert.equal(camera(), whole);
+});
+
 test("zoom buttons preserve a manual viewport until fit and fit follows panel resizing", () => {
     const { elements, viewport, window, data } = interactiveMap();
     const scale = elements.get("scale");
@@ -1275,13 +1370,13 @@ test("zoom buttons preserve a manual viewport until fit and fit follows panel re
     elements.get("zoom-out").dispatch("click");
     assert.equal(scale.textContent, "100%");
     const before = viewport.getAttribute("transform");
-    elements.get("canvas").getBoundingClientRect = () => ({ width: 300, height: 400 });
+    elements.get("canvas").getBoundingClientRect = () => ({ left: 0, width: 300, height: 400 });
     window.resize();
     window.emitMessage(data);
     assert.equal(viewport.getAttribute("transform"), before);
     elements.get("fit").dispatch("click");
     assert.equal(scale.textContent, "25%");
-    elements.get("canvas").getBoundingClientRect = () => ({ width: 600, height: 400 });
+    elements.get("canvas").getBoundingClientRect = () => ({ left: 0, width: 600, height: 400 });
     window.resize();
     assert.equal(scale.textContent, "50%");
     window.emitMessage({ ...data, scene: { width: 0, height: 0, nodes: [], groups: [], edges: [], empty: "No tables" } });
@@ -1707,6 +1802,36 @@ test("a list grows as it scrolls, keeps its sections and reloads every row it sh
     window.emitMessage({ type: "impactChanged", root: "a" });
     tools.findAll(n => n.dataset.control === "refresh")[0].click();
     assert.deepEqual([posted.at(-1).offset, posted.at(-1).limit], [0, 90]);
+});
+
+test("reconciliation clears and restores Live Impact and Last AI Changes without moving Follow", async () => {
+    for (const layer of ["live", "changes"]) {
+        const { elements, posted, window } = loadMapWebview();
+        const nodes = ["file:a.ts", "file:b.ts"].map((id, i) => ({ id, kind: "file", file: id.slice(5),
+            status: "same", label: id.slice(5), x: i * 260, y: 0, w: 240, h: 66 }));
+        window.emitMessage({ type: "state", revision: 1, root: "r", roots: [], group: "", view: "architecture", views: [],
+            groups: [], searchable: true, scene: { width: 520, height: 120, nodes, groups: [], edges: [] } });
+        const cards = () => nodes.map(n => elements.get("viewport").querySelector('[data-id="' + n.id + '"]').getAttribute("data-impact"));
+        footer(elements)[layer].click();
+        elements.get("follow").click();
+        const update = async edited => {
+            window.emitMessage({ type: "impactChanged", root: "r", reconciled: true });
+            await new Promise(resolve => setTimeout(resolve, 120));
+            const request = posted.at(-1);
+            assert.equal(request.stream, layer === "live" ? "live" : undefined);
+            const marks = edited ? [["file:a.ts", "edited"], ["file:b.ts", "potential"]] : [];
+            const rows = edited ? [{ file: "a.ts", kind: "edited", lines: [6, 0], agents: ["Gemini"] }] : [];
+            window.emitMessage({ ...request, report: { marks, rows, total: rows.length, summary: rows.length + " changed",
+                latest: edited ? { file: "a.ts", time: 1 } : undefined } });
+        };
+        await update(true);
+        assert.deepEqual(cards(), ["edited", "potential"]);
+        await update(false);
+        assert.deepEqual(cards(), [null, null]);
+        await update(true);
+        assert.deepEqual(cards(), ["edited", "potential"]);
+        assert.equal(posted.some(m => m.type === "navigate"), false);
+    }
 });
 
 test("Live Impact colours the map as a layer, waits while a list is open and Follow uses it with the list closed", async () => {

@@ -25,6 +25,8 @@ const maxGroups = 64;
 export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     private readonly changes = new vscode.EventEmitter<void>();
     readonly onDidChangeTreeData = this.changes.event;
+    private readonly history = new vscode.EventEmitter<void>();
+    readonly onDidChangeHistory = this.history.event;
     private readonly groups: Group[];
     private roots: string[] = [];
     private visible: Group[] = [];
@@ -34,13 +36,14 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
     private checking?: Promise<void>;
     private readonly view: vscode.TreeView<Node>;
 
-    constructor(private readonly state: vscode.Memento, private readonly editorColumn: () => vscode.ViewColumn | undefined) {
+    constructor(private readonly state: vscode.Memento, private readonly editorColumn: () => vscode.ViewColumn | undefined,
+        private readonly hidden?: (id: string, agent: string, file: string) => boolean) {
         this.groups = state.get<Group[]>(stateKey, []);
         this.agents = state.get<Agent[]>(agentsKey, []);
         this.updateFolders();
         this.view = vscode.window.createTreeView("owlr.groups", { treeDataProvider: this, showCollapseAll: true });
         this.showFilter();
-        this.subscriptions.push(this.view, this.changes,
+        this.subscriptions.push(this.view, this.changes, this.history,
             vscode.commands.registerCommand("owlr.openGroupFile", (entry: Entry) => this.open(entry)),
             vscode.commands.registerCommand("owlr.browseGroups", () => this.browse()),
             vscode.commands.registerCommand("owlr.filterGroups", () => this.chooseAgents()),
@@ -81,10 +84,12 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
     private updateVisible() {
         this.visible = this.groups.filter(group => group.files.some(file => this.inProject(file)));
         this.changes.fire();
+        this.history.fire();
     }
     /** The groups to list. Badges, commits and the map keep using every visible group. */
     private listed() {
-        return this.agents.length ? this.visible.filter(group => group.agent && this.agents.includes(group.agent)) : this.visible;
+        return this.visible.filter(group => (!this.agents.length || group.agent && this.agents.includes(group.agent))
+            && this.visibleFiles(group).length);
     }
     private showFilter() {
         this.view.description = this.agents.join(", ");
@@ -230,8 +235,10 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
             return [{ kind: "structure" as const, group, root, change, label }];
         });
     }
+    refreshImpact() { this.changes.fire(); }
     private visibleFiles(group: Group) {
-        return group.files.filter(file => this.inProject(file));
+        return group.files.filter(file => this.inProject(file)
+            && !(group.agent && this.hidden?.(group.id, group.agent, vscode.Uri.parse(file.uri).fsPath)));
     }
     getChildren(node?: Node): Node[] {
         if (!node) return this.listed();
@@ -273,7 +280,7 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
                     label: (open ? "$(chevron-down) " : "$(chevron-right) ") + this.label(group),
                     description: this.describe(group), node: group
                 }];
-                if (open) for (const file of group.files.filter(f => this.inProject(f))) rows.push({
+                if (open) for (const file of this.visibleFiles(group)) rows.push({
                     label: "    $(file) " + vscode.workspace.asRelativePath(vscode.Uri.parse(file.uri)), node: file
                 });
                 return rows;

@@ -29,11 +29,11 @@ export function desktopAddition(path: string, diff: unknown): FileChange | undef
     return { path, added: true, hunks: [], expectedText: normalizeFileText(diff) };
 }
 
-function snapshotChange(event: { version?: unknown; kind?: unknown; path?: unknown; before?: unknown; text?: unknown }): FileChange | undefined {
+function snapshotChange(event: { version?: unknown; kind?: unknown; path?: unknown; before?: unknown; text?: unknown; added?: unknown }): FileChange | undefined {
     if (event.version !== 1 || event.kind !== "snapshotEdit"
         || typeof event.path !== "string" || !nodePath.isAbsolute(event.path)
         || typeof event.before !== "string" || typeof event.text !== "string") return;
-    return { path: event.path, added: false, hunks: [], before: normalizeFileText(event.before),
+    return { path: event.path, added: event.added === true, hunks: [], before: normalizeFileText(event.before),
         expectedText: normalizeFileText(event.text) };
 }
 

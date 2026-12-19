@@ -1,9 +1,9 @@
 // Databases to choose from, then the board of one: cards for tables, collections
 // and keys, framed by area. How much a card shows depends on the zoom. The extension has already routed the arrows.
-window.createDataMap = function ({ el, text, title, icon, nodeIcon, shorten, scope, navigate, center, fit, open, elements, focus, hover }) {
+window.createDataMap = function ({ el, text, title, icon, nodeIcon, shorten, scope, navigate, center, fit, visibleArea, open, elements, focus, hover }) {
     const counts = document.getElementById("counts"), legend = document.getElementById("data-legend");
     const cards = new Map(), areas = [];
-    let between, edges = [], byCard = new Map(), bounds, camera, board = true, traced;
+    let between, edges = [], byCard = new Map(), camera, board = true, traced;
     const header = 56, rowHeight = 24;
 
     function action(node, label, fn) {
@@ -86,8 +86,9 @@ window.createDataMap = function ({ el, text, title, icon, nodeIcon, shorten, sco
         const card = cards.get(id);
         if (!card) return false;
         const { node } = card, k = Math.max(.85, Math.min(1.2, camera.k));
+        const bounds = visibleArea();
         const tall = node.h * k > bounds.height - 60;
-        center(tall ? { ...node, h: Math.min(node.h, bounds.height / k - 60) } : node, k);
+        center(tall ? { ...node, h: Math.min(node.h, bounds.height / k - 60) } : node, k, bounds);
         if (event?.type === "keydown") card.head?.focus({ preventScroll: true });
         trace(id);
         return true;
@@ -252,7 +253,8 @@ window.createDataMap = function ({ el, text, title, icon, nodeIcon, shorten, sco
         el("rect", { width: w, height: h, rx: 18, class: "data-head-bg" }, summary);
         title(summary, label + " · " + detail + "\n" + area.names.join(", "));
         action(summary, "Zoom to " + label + ", " + detail, event => {
-            center({ x, y, w, h }, Math.min(1, Math.max(.34, Math.min((bounds.width - 30) / w, (bounds.height - 70) / h))));
+            const bounds = visibleArea();
+            center({ x, y, w, h }, Math.min(1, Math.max(.34, Math.min((bounds.width - 30) / w, (bounds.height - 70) / h))), bounds);
             if (event.type === "keydown") [...cards.values()].find(c => c.node.data.area === areas.indexOf(entry) && c.head)
                 ?.head.focus({ preventScroll: true });
         });
@@ -377,7 +379,6 @@ window.createDataMap = function ({ el, text, title, icon, nodeIcon, shorten, sco
         update(next, box) {
             if (!cards.size) return;
             camera = next;
-            bounds = box;
             const k = next.k, overview = areas.length > 1 && k < .3;
             const viewport = document.getElementById("viewport");
             if (viewport.classList.contains("data-overview") !== overview) {

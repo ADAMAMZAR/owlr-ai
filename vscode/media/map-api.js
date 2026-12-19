@@ -1,10 +1,10 @@
 // Route blocks share the regular map's camera, history and activity markers.
-window.createApiMap = function ({ el, text, title, icon, shorten, send, scope, navigate, center, fit, elements, active, focus, decorate }) {
+window.createApiMap = function ({ el, text, title, icon, shorten, send, scope, navigate, center, fit, visibleArea, elements, active, focus, decorate }) {
     const cards = new Map(), pending = new Set(), cache = new Map();
     const regions = [];
     const counts = document.getElementById("counts");
     const info = window.createApiInfo?.(send, scope, navigate);
-    let transform, bounds, restore;
+    let transform, canvas, restore;
     function reset(card) {
         for (const row of card.rows ?? []) elements.delete(row.id);
         card.level = card.rows = undefined;
@@ -40,8 +40,9 @@ window.createApiMap = function ({ el, text, title, icon, shorten, send, scope, n
         const header = el("g", { class: "api-region-head" }, frame);
         const contents = el("g", { class: "api-contents" }, group);
         action(summary, "Explore " + name, event => {
+            const bounds = visibleArea();
             const k = Math.max(.85, Math.min(1.25, (bounds.width - 30) / w, (bounds.height - 65) / h));
-            center({ x, y, w: Math.min(w, bounds.width / k - 34), h: Math.min(h, bounds.height / k - 64) }, k);
+            center({ x, y, w: Math.min(w, bounds.width / k - 34), h: Math.min(h, bounds.height / k - 64) }, k, bounds);
             if (event.type === "keydown") header.focus({ preventScroll: true });
         });
         action(header, "Show all API areas", event => {
@@ -126,7 +127,8 @@ window.createApiMap = function ({ el, text, title, icon, shorten, send, scope, n
         card.rows = rows;
         const head = el("g", { class: "api-head" }, g);
         const zoom = event => {
-            center(node, Math.max(.85, Math.min(1.45, (bounds.width - 30) / w, (bounds.height - 65) / h)));
+            const bounds = visibleArea();
+            center(node, Math.max(.85, Math.min(1.45, (bounds.width - 30) / w, (bounds.height - 65) / h)), bounds);
             if (event.type === "keydown") card.g.children[0]?.focus({ preventScroll: true });
         };
         const protocol = api.protocolLabel ? api.protocolLabel + " · " : "";
@@ -174,7 +176,7 @@ window.createApiMap = function ({ el, text, title, icon, shorten, send, scope, n
     function update(camera, box) {
         if (!cards.size) return;
         transform = camera;
-        bounds = box;
+        canvas = box;
         const k = camera.k;
         const level = k < .53 ? 0 : k < 1.05 ? 1 : 2;
         const overview = regions.length && k < .56;
@@ -243,7 +245,7 @@ window.createApiMap = function ({ el, text, title, icon, shorten, send, scope, n
                 cache.set(id, rows);
             }
             while (cache.size > 128) cache.delete(cache.keys().next().value);
-            update(transform, bounds);
+            update(transform, canvas);
             if (restore && restore.previous === document.activeElement && elements.has(restore.id)) {
                 elements.get(restore.id).focus({ preventScroll: true });
                 restore = undefined;

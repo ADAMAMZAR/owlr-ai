@@ -47,6 +47,62 @@ test("agents that work at the same time are all recorded, each in its own root",
     assert.equal(tasks()["other:thread/desktop"], undefined);
 });
 
+test("Gemini distinguishes an empty preimage from a creation and groups snapshots up to Stop", async t => {
+    const { root, log, recorder, write } = setup(t);
+    const gemini = { agent: "gemini", session: "conversation" };
+    const report = selection => log.report(root, selection, undefined, { nodes: [] });
+    const edit = async (name, before, text, added) => {
+        const event = { version: 1, kind: "snapshotEdit", path: write(name, text), before, text, added };
+        recorder.identify(event, gemini);
+        await recorder.event(root, event, gemini);
+        return event.path;
+    };
+    const empty = await edit("empty.ts", "", "first", false);
+    const created = await edit("created.ts", "", "", true);
+    assert.deepEqual(report("prompt:").rows.map(r => r.kind), ["added", "edited"]);
+    assert.equal(log.snapshot().length, 1);
+    recorder.identify({ kind: "lifecycle", phase: "turnEnd" }, gemini);
+    await edit("empty.ts", "first", "first\nsecond", false);
+    assert.equal(log.snapshot().length, 2);
+    assert.equal(report("prompt:").rows.length, 1);
+    log.reconcile(root, empty, "first");
+    assert.equal(report("prompt:").rows.length, 0);
+    assert.deepEqual(report("").rows.map(r => r.kind), ["edited", "added"]);
+    log.reconcile(root, empty, "");
+    log.reconcile(root, created, undefined);
+    assert.deepEqual(report("").rows, []);
+    log.reconcile(root, created, "");
+    assert.deepEqual(report("").rows.map(r => r.kind), ["added"]);
+});
+
+test("deletion and creation can be reversed repeatedly without crediting a busy agent or a duplicate watcher", async t => {
+    const { root, log, recorder, write } = setup(t);
+    const { Removals } = require("../out/map-removals");
+    const created = write("created.ts", "created\n");
+    const gone = path.join(root, "gone.ts");
+    await recorder.event(root, patch(root, "*** Add File: created.ts\n+created\n*** Delete File: gone.ts"), codex);
+    const report = () => log.report(root, "thread/turn", undefined, { nodes: [] });
+    const removals = new Removals(log, async () => [], () => assert.fail("duplicate removal"));
+    t.after(() => removals.dispose());
+    for (let i = 0; i < 2; i++) {
+        fs.unlinkSync(created);
+        removals.deleted(root, created);
+        log.reconcile(root, created, undefined);
+        write("gone.ts", "original\n");
+        log.reconcile(root, gone, "original\n");
+        await removals.flush();
+        assert.deepEqual(report().rows, []);
+        write("created.ts", "created\n");
+        log.reconcile(root, created, "created\n");
+        fs.unlinkSync(gone);
+        removals.deleted(root, gone);
+        log.reconcile(root, gone, undefined);
+        await removals.flush();
+        assert.deepEqual(report().rows.map(r => r.kind), ["added", "removed"]);
+        assert.equal(log.snapshot()[0].files.length, 2);
+    }
+});
+
 test("a partial restoration across a repeated line uses the full span without saving its text", async t => {
     const { root, log, recorder, write } = setup(t);
     const edit = (before, after) => recorder.change(root, root,
@@ -72,6 +128,7 @@ test("Live Impact keeps API line ranges for verified file creations and hides st
         assert.equal(files.get("route.ts").plus, 2);
         assert.equal(files.get("stale.ts").write, "added");
         assert.equal(files.get("stale.ts").ranges, undefined);
+        assert.equal(files.get("stale.ts").plus, undefined);
         assert.doesNotMatch(JSON.stringify(history), /handler|manual/);
     }
 });

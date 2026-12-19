@@ -132,9 +132,9 @@ window.createMapTools = function (send, scope, elements, reveal, compare, marks,
             followButton.setAttribute("aria-label", follow ? "Stop following agents" : "Follow agents");
         }
     }
-    /** The architecture overview keeps every component in sight while it shows agent work. */
+    /** Live tracking can expand the architecture overview. Opening a list only paints the current page. */
     function sync() {
-        const next = live || follow || lens === "impact";
+        const next = live || follow;
         if (next !== mode) send({ type: "impactMode", enabled: next });
         mode = next;
     }
@@ -221,7 +221,6 @@ window.createMapTools = function (send, scope, elements, reveal, compare, marks,
         panel.removeAttribute("aria-busy");
         body = rowsBox = end = undefined;
         observer?.disconnect();
-        sync();
         if (lens) {
             heading();
             skeleton(panel, 2, "tool-top");
@@ -580,12 +579,12 @@ window.createMapTools = function (send, scope, elements, reveal, compare, marks,
                     clearTimeout(listTimer);
                     listTimer = setTimeout(load, 1200);
                 } else if (lens === "impact") {
-                    if (selected === "") pending = true;
+                    if (selected === "" && !data.reconciled) pending = true;
                     clearTimeout(listTimer);
                     listTimer = setTimeout(load, 80);
                 }
                 if (live || follow) {
-                    pending = true;
+                    if (!data.reconciled) pending = true;
                     clearTimeout(liveTimer);
                     liveTimer = setTimeout(loadLive, 80);
                 }

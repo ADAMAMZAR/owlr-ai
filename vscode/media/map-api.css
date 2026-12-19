@@ -105,8 +105,7 @@ body[class*="high-contrast"] .api-pill { stroke: var(--text); stroke-opacity: 1;
 .api-source-link small { display: block; color: var(--muted); font: 11px/1.5 var(--vscode-editor-font-family, monospace); }
 .node[data-method] > .shape { stroke: var(--method-ink, var(--method)); }
 @media (min-width: 930px) {
-    main:has(#api-info:not([hidden])) #canvas { width: calc(100% - 288px); }
-    main:has(#api-info:not([hidden])):has(#map-tools:not([hidden])) #canvas { width: calc(100% - 613px); }
+    main:has(#api-info:not([hidden])) #fit-area { right: 288px; }
     #api-info:not([hidden]) ~ #zoom { right: 302px; }
 }
 @media (max-width: 929px) {

@@ -481,7 +481,9 @@ choice stays the next time you open the map. **Warnings** shows or hides the
 yellow badges. The right of the footer opens one list at a time: **Last AI
 Changes**, **Git** or **Cleanup**. Select its button again or press Escape to
 close it. While a list is open, the map shows what the list contains and Live
-Impact waits until it closes.
+Impact waits until it closes. Opening, switching or closing a list preserves
+the map's position and zoom. If a list covers a card, choose **Fit to window**
+to fit the map beside the list or above it in a narrow editor.
 
 Each list shows its files in sections that you can fold. Placeholders stand in
 for the rows while they load, and more rows load as you scroll. Select a
@@ -500,9 +502,20 @@ editor. A file that is not in the snapshot yet opens in the editor directly.
   agent did: **U** for a file it created, **M** modified, **D** deleted and
   **R** for a file that may be affected. When one agent creates a file and
   another changes it, the first lists it as **U** and the second as **M**.
-  Line counts show the net change for the prompt or chat. Restoring an
-  original line removes it from the counts. After a large rewrite or an
-  upgrade, Owlr omits totals it can no longer verify. An agent deletes files
+  Line counts show the net change for the prompt or chat. Gemini groups
+  reads and writes until its end-of-turn hook arrives.
+  Undo and Redo in the editor or an agent panel update both layers once
+  Owlr observes the new contents. An unsaved editor buffer takes precedence
+  over the file on disk. Saving, discarding changes or reopening the workspace
+  checks the affected files again. No scan is required.
+  Undoing the last prompt leaves that prompt selected. **Entire chat** still
+  shows earlier work that remains. A restored file loses its change badge
+  and only the **R** highlights that depended on it alone. Reads stay separate.
+  Owlr checks previously modified paths, including untracked files, in
+  their own workspace folder. It keeps short fingerprints and line counts
+  so Redo can restore the same entry. A manual edit does not start a new
+  agent event. After a large rewrite, a missing baseline or an ambiguous
+  edit, Owlr omits line totals it cannot verify. An agent deletes files
   with shell commands that no hook describes. A file that disappears while
   exactly one session is at work, and that this session read or changed or
   Git tracks, is listed as its deletion. Owlr uses the session and prompt
@@ -632,8 +645,8 @@ or Data. File imports give context. Only an observed handler reference is
 labeled as such. A candidate caller, a directory role and an injected
 dependency do not establish runtime behavior or access control.
 
-**API info** stays outside the zoomable canvas. It opens by default in
-wide editors. Inspect the file and line behind a declaration. Supported
+**API info** opens by default in wide editors. Showing or hiding it keeps
+the map in place. Inspect the file and line behind a declaration. Supported
 evidence includes FastAPI signature types, Security, Depends and selected
 authentication scheme constructors, NestJS guards, simple TypeScript
 signatures and bounded method bodies, selected middleware registrations,

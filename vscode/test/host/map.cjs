@@ -12,6 +12,74 @@ async function until(check) {
     assert.fail("Timed out waiting for " + check);
 }
 
+async function checkUndo(impacts, roots) {
+    const root = roots[1].id;
+    const fixture = path.join(path.dirname(process.env.OWLR_TEST_LOG), "services");
+    assert.equal(path.relative(fs.realpathSync(fixture), root), "");
+    const file = path.join(root, "undo.txt");
+    const cli = path.join(process.env.CARGO_HOME, "bin", process.platform === "win32" ? "owlr.exe" : "owlr");
+    const hook = (agent, payload) => require("node:child_process").execFileSync(cli,
+        ["hook", "--agent", agent, ...agent === "antigravity" ? [] : ["--editor"]],
+        { cwd: root, windowsHide: true, input: JSON.stringify({ cwd: root, ...payload }) });
+    const gemini = (hookEventName, id) => hook("antigravity", {
+        modelName: "gemini", conversationId: "map-undo", workspacePaths: [root], hookEventName,
+        toolCall: { id, name: "edit_file", args: { Path: file } }
+    });
+    const report = selection => impacts.report(root, selection, undefined, { nodes: [] }, 0, roots);
+    const writes = selection => report(selection).rows.filter(r => r.file === "undo.txt" && r.kind === "edited");
+    const chat = "chat:Gemini/map-undo";
+    fs.writeFileSync(file, "original\n");
+    for (const [id, text] of [["one", "first\n"], ["two", "first\nsecond\n"]]) {
+        gemini("PreToolUse", id);
+        fs.writeFileSync(file, text);
+        gemini("PostToolUse", id);
+        gemini("Stop", id);
+        await until(() => writes(chat)[0]?.lines?.[0] === (id === "one" ? 1 : 2));
+    }
+    const prompt = report("prompt:Gemini").selected;
+    assert.deepEqual(writes(prompt)[0].lines, [1, 0]);
+    fs.writeFileSync(file, "first\n");
+    await until(() => !writes(prompt).length && writes(chat)[0]?.lines?.[0] === 1);
+    fs.writeFileSync(file, "original\n");
+    await until(() => !writes(chat).length);
+    fs.writeFileSync(file, "first\nsecond\n");
+    await until(() => writes(prompt).length === 1 && writes(chat)[0]?.lines?.[0] === 2);
+    log("ok   Gemini hooks, external Undo across prompts and Redo refresh the chat without another hook");
+
+    const editor = await vscode.window.showTextDocument(vscode.Uri.file(file));
+    const doc = editor.document;
+    await until(() => doc.getText() === "first\nsecond\n");
+    const range = new vscode.Range(new vscode.Position(1, 0), doc.positionAt(doc.getText().length));
+    assert.ok(await editor.edit(edit => edit.delete(range)));
+    await until(() => doc.isDirty && !writes(prompt).length);
+    assert.equal(fs.readFileSync(file, "utf8"), "first\nsecond\n");
+    await vscode.commands.executeCommand("undo");
+    await until(() => writes(prompt).length === 1);
+    await vscode.commands.executeCommand("redo");
+    await until(() => doc.isDirty && !writes(prompt).length);
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+    await until(() => !doc.isDirty && writes(prompt).length === 1);
+    log("ok   Unsaved changes, editor Undo, Redo and discard take precedence over the disk at the right time");
+
+    for (const agent of ["codex", "claude-code"]) {
+        const codex = agent === "codex", id = "map-" + agent;
+        fs.writeFileSync(file, "first\nsecond\nthird\n");
+        hook(agent, { hook_event_name: "PostToolUse", session_id: id, turn_id: "edit", tool_use_id: id,
+            tool_name: codex ? "apply_patch" : "Edit", tool_input: codex
+                ? { command: "*** Begin Patch\n*** Update File: undo.txt\n@@\n second\n+third\n*** End Patch" }
+                : { file_path: file, old_string: "second", new_string: "second\nthird" },
+            tool_response: codex ? {} : { structuredPatch: [{ newStart: 2, lines: [" second", "+third"] }] } });
+        // An unknown selection falls back to the latest chats. Wait for this
+        // receipt before restoring the disk or it may only see the first edit.
+        await until(() => report(id + "/edit").selected === id + "/edit" && writes(id + "/edit").length === 1);
+        assert.deepEqual(writes(id + "/edit")[0].lines, [1, 0]);
+        fs.writeFileSync(file, "first\nsecond\n");
+        await until(() => !writes(id + "/edit").length && writes(chat).length === 1);
+        assert.deepEqual(writes(chat)[0].lines, [2, 1]);
+        log("ok   Undo after the " + agent + " hook keeps Gemini's earlier changes");
+    }
+}
+
 exports.run = async () => {
     try {
         log("VS Code " + vscode.version + " on " + process.platform);
@@ -332,6 +400,7 @@ exports.run = async () => {
         } finally {
             panel.scanUI.confirmReset = confirmReset;
         }
+        await checkUndo(impacts, roots);
         log("done");
     } catch (error) {
         log(error.message);

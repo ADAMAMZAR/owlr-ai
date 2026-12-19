@@ -271,7 +271,10 @@ impl Activity {
                         self.push(
                             &event.path,
                             "gemini",
-                            json!({"kind":"edit","before":snapshot.before.unwrap_or_default(),"text":text}),
+                            json!({
+                                "kind":"edit", "added":snapshot.before.is_none(),
+                                "before":snapshot.before.unwrap_or_default(), "text":text
+                            }),
                         );
                         return Ok(self.history.back().cloned());
                     }

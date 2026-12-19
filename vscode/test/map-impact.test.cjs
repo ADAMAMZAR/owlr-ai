@@ -164,6 +164,161 @@ test("each agent's chat says what it did to a file: one created it, another chan
     assert.deepEqual(log.report(root, "agent:Codex", explorer, scene).rows[0].lines, [3, 0]);
 });
 
+function history() {
+    const { fingerprint } = require("../out/map-recorder");
+    const { textLines, diffLines } = require("../out/patch");
+    let log = new ImpactLog(), time = 0;
+    const file = (name, folder) => path.join(folder, name);
+    return {
+        get log() { return log; },
+        edit(name, before, after, id = "s/one", agent = "Gemini", folder = root) {
+            const current = textLines(after);
+            log.record(folder, id, agent, file(name, folder), before === undefined ? "added" : "edited", ++time,
+                diffLines(textLines(before ?? ""), current),
+                { before: before === undefined ? undefined : fingerprint(before), after: fingerprint(after), current, lines: current.length }, id.split("/")[0]);
+        },
+        see: (name, text, folder = root) => log.reconcile(folder, file(name, folder), text),
+        report: (selection = "") => log.report(root, selection, explorer, scene),
+        reopen() {
+            const saved = JSON.stringify([log.snapshot(), log.chatSnapshot()]);
+            log = new ImpactLog(...JSON.parse(saved));
+            return saved;
+        }
+    };
+}
+
+test("full and partial external Undo recompute current writes and shared dependents, Redo is idempotent", () => {
+    const h = history();
+    const files = ["core/code.ts", "client/guess.ts", "b.ts", "c.ts", "d.ts"];
+    const linked = new MapExplorer({ ...graph, dependencies: [...graph.dependencies,
+        { from: "client/app.ts", to: files[1], kind: "import", sources: ["typescript"] }] });
+    const report = () => h.log.report(root, "", linked, scene);
+    for (const file of files) h.edit(file, "old", "new");
+    assert.match(report().summary, /^5 changed · 1 potential/);
+    h.see(files[0], "old");
+    h.see(files[4], "old");
+    assert.match(report().summary, /^3 changed · 1 potential/);
+    assert.deepEqual(report().rows.filter(r => r.kind === "edited").map(r => r.file), files.slice(1, 4).reverse());
+    h.see(files[1], "old");
+    assert.match(report().summary, /^2 changed · 0 potential/);
+    for (const file of files) h.see(file, "old");
+    assert.deepEqual([report().rows, report().marks, report().counts], [[], [], []]);
+    assert.equal(h.log.snapshot()[0].files.length, 5);
+    h.reopen();
+    assert.deepEqual(report().rows, []);
+    assert.equal(h.see(files[0], "new\r\n"), true);
+    assert.equal(h.see(files[0], "new"), false);
+    assert.deepEqual(report().rows.map(r => [r.kind, r.lines]), [["edited", [1, 1]], ["potential", undefined]]);
+    assert.equal(h.log.snapshot().length, 1);
+});
+
+test("partial reversal and manual lines keep only surviving agent counts and current API ranges", () => {
+    const h = history(), file = "core/code.ts";
+    const old = "untouched-source", ten = Array.from({ length: 10 }, (_, i) => "added-source-" + i);
+    const text = n => [old, ...ten.slice(0, n)].join("\n");
+    h.edit(file, old, text(10));
+    const check = (plus, start) => {
+        for (const scope of ["prompt:Gemini", "chat:Gemini/s"]) {
+            const report = h.report(scope);
+            assert.deepEqual(report.rows[0].lines, [plus, 0]);
+            assert.deepEqual(report.latest.ranges, [[start, start + plus - 1]]);
+            assert.deepEqual(report.marks.find(([id]) => id === "pkg:service")[2].lines, [plus, 0]);
+        }
+    };
+    h.see(file, "user-source\n" + text(6));
+    check(6, 2);
+    h.see(file, text(6));
+    check(6, 1);
+    assert.doesNotMatch(h.reopen(), /untouched-source|added-source|user-source/);
+    check(6, 1);
+    h.see(file, text(10));
+    check(10, 1);
+    h.see(file, "user-source\n" + old);
+    assert.deepEqual(h.report().rows, []);
+    h.see(file, text(10));
+    check(10, 1);
+});
+
+test("a partial Undo while closed needs verified boundaries before restoring line counts", () => {
+    const file = "core/code.ts";
+    for (const prefix of ["head", "unrelated"]) {
+        const h = history();
+        h.edit(file, "head\nend", "head\none\ntwo\nthree\nend");
+        h.reopen();
+        h.see(file, prefix + "\none\ntwo\nend");
+        assert.deepEqual(h.report().rows[0].lines, prefix === "head" ? [2, 0] : undefined);
+    }
+});
+
+test("the latest prompt stays selected when undone while the chat retains earlier work and reads", () => {
+    const h = history(), file = "core/code.ts";
+    h.edit(file, "original", "first");
+    h.edit(file, "first", "first\nsecond", "s/two");
+    h.log.record(root, "s/two", "Gemini", path.join(root, "read.ts"), "read", 3, undefined, {}, "s");
+    h.see(file, "first");
+    assert.equal(h.report("prompt:").selected, "s/two");
+    assert.deepEqual(h.report("prompt:").rows.map(r => r.kind), ["read"]);
+    assert.deepEqual(h.report("chat:Gemini/s").rows[0].lines, [1, 1]);
+    h.reopen();
+    assert.deepEqual(h.report("s/one").rows[0].lines, [1, 1]);
+    assert.deepEqual(h.report().rows[0].lines, [1, 1]);
+    h.see(file, "first\nsecond");
+    assert.deepEqual(h.report("prompt:").rows[0].lines, [1, 0]);
+    assert.deepEqual(h.report().rows[0].lines, [2, 1]);
+    h.see(file, "original");
+    assert.deepEqual(h.report("s/two").rows.map(r => r.kind), ["read"]);
+    assert.deepEqual(h.report().rows.map(r => r.kind), ["read"]);
+});
+
+test("restoring a replaced or deleted first prompt recovers its chat counts, even with a cold cache", () => {
+    for (const initial of ["original", undefined]) for (const operation of ["replace", "delete"]) {
+        const h = history(), file = "core/code.ts";
+        h.edit(file, initial, "first");
+        if (operation === "replace") h.edit(file, "first", "replacement", "s/two");
+        else h.log.record(root, "s/two", "Gemini", path.join(root, file), "removed", 2, undefined, {}, "s");
+        h.reopen();
+        h.see(file, "first");
+        assert.deepEqual(h.report("prompt:").rows, []);
+        const row = h.report().rows[0];
+        assert.deepEqual([row.kind, row.lines], initial ? ["edited", [1, 1]] : ["added", [1, 0]]);
+        h.see(file, operation === "replace" ? "replacement" : undefined);
+        assert.deepEqual(h.report("prompt:").rows[0].kind, operation === "replace" ? "edited" : "removed");
+        if (!initial && operation === "delete") assert.deepEqual(h.report().rows, []);
+    }
+});
+
+test("a new manual replacement after Undo cannot revive the reverted agent", () => {
+    const h = history(), file = "core/code.ts";
+    h.edit(file, "before", "agent");
+    h.see(file, "before");
+    h.see(file, "manual");
+    assert.deepEqual(h.report().rows, []);
+    h.see(file, "agent");
+    assert.deepEqual(h.report().rows[0].lines, [1, 1]);
+});
+
+test("Undo of a second agent affects only its file in its own root, even after reopening", () => {
+    for (const second of ["Claude Code", "Codex Desktop"]) {
+        const h = history(), file = "core/code.ts";
+        h.edit(file, "start", "first");
+        h.edit(file, "first", "second", "b/change", second);
+        h.edit(file, "first", "second", "b/change", second, other);
+        h.see(file, "first");
+        h.reopen();
+        const roots = [{ id: root, name: "One" }, { id: other, name: "Two" }];
+        const workspace = () => h.log.report("owlr:workspace", "", undefined,
+            { nodes: roots.map(r => ({ root: r.id, id: r.name })) }, 0, roots);
+        assert.deepEqual(h.report().rows[0].agents, ["Gemini"]);
+        assert.deepEqual(h.report("b/change").rows, []);
+        assert.match(workspace().summary, /^2 changed/);
+        assert.deepEqual(workspace().marks.map(m => m[0]).sort(), ["One", "Two"]);
+        h.see(file, "first", other);
+        assert.deepEqual(workspace().marks.map(m => m[0]), ["One"]);
+        h.see(file, "start");
+        assert.deepEqual(workspace().marks, []);
+    }
+});
+
 test("line counts are net for the prompt and the chat, and reach the file's card", () => {
     const log = new ImpactLog();
     let time = 1000;

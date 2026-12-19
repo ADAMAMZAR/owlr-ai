@@ -282,7 +282,7 @@ impl EditorSnapshots {
         Ok(edit.map(|snapshot| {
             serde_json::json!({
                 "version":1, "kind":"snapshotEdit", "agent":"gemini", "session_id":session,
-                "path":path, "before":snapshot["before"], "text":snapshot["text"]
+                "path":path, "added":snapshot["added"], "before":snapshot["before"], "text":snapshot["text"]
             })
         }))
     }

@@ -6,6 +6,7 @@
     window.createMapScan?.(message => vscode.postMessage(message));
     const NS = "http://www.w3.org/2000/svg";
     const svg = document.getElementById("canvas");
+    const fitArea = document.getElementById("fit-area") ?? svg;
     const viewport = document.getElementById("viewport");
     const tabs = document.getElementById("tabs");
     const compare = document.getElementById("compare");
@@ -37,14 +38,14 @@
     let fitted = "";
     const active = new Map(); // node id -> timeout
     const elements = new Map();
-    const api = window.createApiMap?.({ el, text, title, icon, shorten, navigate, scope, elements, fit, focus: id => { focused = id; },
+    const api = window.createApiMap?.({ el, text, title, icon, shorten, navigate, scope, elements, fit, visibleArea, center: zoomTo,
+        focus: id => { focused = id; },
         decorate(id, item) {
             marks?.apply(id, item);
             if (active.has(id)) mark(id, true, active.get(id));
         },
-        send: message => vscode.postMessage(message), center: (node, k) => { autoFit = false; center(node, k); } });
-    const dataMap = window.createDataMap?.({ el, text, title, icon, nodeIcon, shorten, scope, navigate, elements, fit,
-        center: (node, k) => { autoFit = false; center(node, k); },
+        send: message => vscode.postMessage(message) });
+    const dataMap = window.createDataMap?.({ el, text, title, icon, nodeIcon, shorten, scope, navigate, elements, fit, visibleArea, center: zoomTo,
         open: (file, line, context) => vscode.postMessage({ type: "open", ...context, file, line }),
         focus: id => { focused = id; highlight(); }, hover: id => { hovered = id; highlight(); } });
     const stack = window.createStackMap?.({ el, text, icon, nodeIcon, shorten, scope, navigate,
@@ -307,14 +308,8 @@
         empty.textContent = scene.empty || "";
         empty.hidden = !scene.empty;
         document.getElementById("zoom").hidden = !scene.nodes.length;
-        if (api?.start(scene, viewport)) {
+        if (api?.start(scene, viewport) || dataMap?.start(scene, viewport)) {
             for (const [id, entry] of active) mark(id, true, entry);
-            if (!autoFit) applyTransform();
-            return;
-        }
-        if (dataMap?.start(scene, viewport)) {
-            for (const [id, entry] of active) mark(id, true, entry);
-            if (!autoFit) applyTransform();
             return;
         }
         stack?.start(scene, viewport);
@@ -406,10 +401,11 @@
             g.addEventListener("focus", () => {
                 focused = node.id;
                 highlight();
-                const box = svg.getBoundingClientRect();
+                if (inspector?.restoringFocus) return;
+                const box = visibleArea();
                 const x = transform.x + node.x * transform.k, y = transform.y + node.y * transform.k;
-                if (x + node.w * transform.k < 0 || y + node.h * transform.k < 0 || x > box.width || y > box.height) {
-                    center(node, transform.k);
+                if (x + node.w * transform.k < box.left || y + node.h * transform.k < 0 || x > box.right || y > box.height) {
+                    center(node, transform.k, box);
                 }
             });
             g.addEventListener("blur", () => { focused = undefined; highlight(); });
@@ -524,7 +520,6 @@
             }
         }
         for (const [id, entry] of active) mark(id, true, entry);
-        applyTransform();
     }
 
     /** Blinks a card: yellow while an agent writes there, blue while it reads. */
@@ -663,10 +658,20 @@
         });
     }
 
-    function center(node, k) {
-        const box = svg.getBoundingClientRect();
-        transform = { k, x: box.width / 2 - (node.x + node.w / 2) * k, y: box.height / 2 - (node.y + node.h / 2) * k };
+    // Measure the unobstructed area in SVG coordinates only when moving the camera.
+    // Layout, pointer positions and virtualized cards still use the full canvas.
+    function visibleArea() {
+        const { left, width, height } = fitArea.getBoundingClientRect();
+        const x = left - svg.getBoundingClientRect().left;
+        return { left: x, right: x + width, width, height };
+    }
+    function center(node, k, box = visibleArea()) {
+        transform = { k, x: box.left + box.width / 2 - (node.x + node.w / 2) * k, y: box.height / 2 - (node.y + node.h / 2) * k };
         applyTransform();
+    }
+    function zoomTo(node, k, box) {
+        autoFit = false;
+        center(node, k, box);
     }
     function showResult(move) {
         const result = results[index];
@@ -677,12 +682,12 @@
             const { node, row } = result;
             const k = Math.max(1, transform.k);
             // A tall table may fill many screens. Reveal the matching row or the header.
-            const tall = node.h * k > svg.getBoundingClientRect().height - 60;
+            const box = visibleArea();
+            const tall = node.h * k > box.height - 60;
             const y = node.y + (row < 0 ? 15 : scene.data || scene.stack ? 68 + row * 24 : 40 + row * 20);
-            const box = svg.getBoundingClientRect();
-            if (tall || !searchable || transform.x + node.x * transform.k < 0 ||
-                transform.x + (node.x + node.w) * transform.k > box.width || transform.y + node.y * transform.k < 0 ||
-                transform.y + (node.y + node.h) * transform.k > box.height) center(tall ? { ...node, y, h: 0 } : node, k);
+            if (tall || !searchable || transform.x + node.x * transform.k < box.left ||
+                transform.x + (node.x + node.w) * transform.k > box.right || transform.y + node.y * transform.k < 0 ||
+                transform.y + (node.y + node.h) * transform.k > box.height) center(tall ? { ...node, y, h: 0 } : node, k, box);
         }
         highlight();
     }
@@ -908,17 +913,19 @@
         zoomIn.disabled = transform.k >= 3;
         zoomOut.disabled = transform.k <= 0.05;
     }
+    let fittedCanvas;
     function fit() {
         autoFit = true;
         if (!scene?.nodes.length) return;
-        const box = svg.getBoundingClientRect();
+        const box = visibleArea();
         if (!box.width || !box.height) return;
+        fittedCanvas = dimensions();
         const k = Math.min(1.2, box.width / scene.width, Math.max(1, box.height - 52) / scene.height);
-        center({ x: 0, y: 0, w: scene.width, h: scene.height }, k);
+        center({ x: 0, y: 0, w: scene.width, h: scene.height }, k, box);
     }
     function zoom(target, event) {
-        const box = svg.getBoundingClientRect();
-        const px = event ? event.clientX - box.left : box.width / 2;
+        const box = event ? svg.getBoundingClientRect() : visibleArea();
+        const px = event ? event.clientX - box.left : box.left + box.width / 2;
         const py = event ? event.clientY - box.top : box.height / 2;
         const k = Math.min(3, Math.max(Math.min(0.05, transform.k), target));
         autoFit = false;
@@ -1088,6 +1095,7 @@
             closeFiles();
             revision = data.revision;
             searchable = data.searchable;
+            const sameBounds = sameSize(scene, data.scene);
             scene = data.scene;
             if (tabs.children.length !== data.views.length || data.views.some((v, i) => tabs.children[i].dataset.view !== v.id)) {
                 tabs.replaceChildren();
@@ -1147,7 +1155,9 @@
             highlighted = undefined;
             renderTrail();
             render(sameScene ? previousSelection : restoreSelection);
-            if (autoFit) fit();
+            // A background refresh after toggling a list must not reframe the same scene.
+            if (autoFit && (!sameScene || !sameBounds)) fit();
+            else applyTransform();
             find(false);
             if (search.value && document.activeElement === search) lookup();
             if (data.anchor && elements.has(data.anchor) && !scene.api) {
@@ -1199,16 +1209,23 @@
         const box = svg.getBoundingClientRect();
         return { width: Math.round(box.width), height: Math.round(box.height) };
     }
-    let resizeTimer;
+    function sameSize(previous, next) {
+        return previous?.width === next.width && previous?.height === next.height;
+    }
+    let resizeTimer, reportedCanvas = dimensions();
     function resize() {
-        if (autoFit) fit();
+        // A delayed ResizeObserver callback may belong to a scene we already fitted.
+        if (autoFit && !sameSize(fittedCanvas, dimensions())) fit();
         clearTimeout(resizeTimer);
         resizeTimer = setTimeout(() => {
+            const size = dimensions();
+            if (sameSize(reportedCanvas, size)) return;
+            reportedCanvas = size;
             const anchor = focused ?? pinned ?? scene?.nodes[0]?.id;
-            vscode.postMessage({ type: "size", revision, anchor, ...dimensions() });
+            vscode.postMessage({ type: "size", revision, anchor, ...size });
         }, 100);
     }
     window.addEventListener("resize", resize);
     if (typeof ResizeObserver !== "undefined") new ResizeObserver(resize).observe(svg);
-    vscode.postMessage({ type: "ready", state, workspace: true, ...dimensions() });
+    vscode.postMessage({ type: "ready", state, workspace: true, ...reportedCanvas });
 })();
