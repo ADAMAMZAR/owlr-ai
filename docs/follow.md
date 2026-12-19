@@ -91,6 +91,45 @@ The status bar then shows the selection, for example **Owlr AI (Auto)** or
 **Owlr AI (Codex)**. Recent sessions are kept for a day across window reloads.
 An unattributed preview appears only in **Auto** while no agent holds it.
 
+## AI Blame markers
+
+AI Blame marks the lines an agent wrote in the gutter. Owlr records a marker for
+each verified edit it opens in the editor, so lines written while you follow an
+agent can be traced back to it later. Each built-in agent has its own marker
+colour.
+
+For example, suppose Claude Code and Codex both worked on `src/app.ts`, and you
+want to see only Codex's lines:
+
+1. Run **Owlr AI: Toggle AI Blame**. The status bar shows *Owlr AI Blame enabled*
+   and markers appear next to the lines both agents wrote.
+2. Hover over a marker to see the agent, the title of its change group and the date
+   and time of the edit, for example *Codex · Add retry to fetchUser* followed by
+   the time in your system's format.
+3. Run **Owlr AI: Filter AI Blame Agents**, untick **Claude Code** and keep
+   **Codex** ticked. Only Codex's markers remain.
+4. To see every agent again, run **Owlr AI: Filter AI Blame Agents** and tick
+   all agents. Run **Owlr AI: Toggle AI Blame** again to hide the markers.
+
+Owlr remembers both the toggle and the agent selection for each workspace.
+
+The marker filter only changes which markers you see. It does not change who you
+follow, how edits replay or which groups **Last AI Changes** lists. That view has
+its own agent filter, described in [Controls and Follow modes](#controls-and-follow-modes),
+so you can follow one agent while you hide another agent's markers.
+
+Markers describe edits Owlr observed, so some lines have none:
+
+- When you change a marked line yourself, that line loses its marker. Lines you add
+  are not marked. Inserting or deleting whole lines above a marker moves it with
+  its line.
+- An edit an agent made before Owlr was connected, or while its edits were not
+  opening in the editor, was never observed and has no marker.
+- If a file changed while Owlr was not watching, for example in another editor or
+  after a checkout, Owlr cannot match its markers to the content and drops them for
+  that file.
+- Owlr keeps markers for the 64 most recently changed files in a workspace.
+
 ## Live writing with Claude Code
 
 `owlr init` and **Set up hooks** install the `ide-live-use` Claude Code plugin in
