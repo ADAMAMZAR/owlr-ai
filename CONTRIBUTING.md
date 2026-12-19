@@ -13,6 +13,19 @@ an editor you use can all help. Please follow the [code of conduct](CODE_OF_COND
 - For a suspected vulnerability, follow the [security policy](SECURITY.md)
   before posting anything publicly.
 
+Looking for a first task? These lists show open issues that nobody is assigned to:
+
+- [Good first issues](https://github.com/JJordan0C/owlr-ai/issues?q=is%3Aissue%20is%3Aopen%20no%3Aassignee%20label%3A%22good%20first%20issue%22)
+- [Help wanted](https://github.com/JJordan0C/owlr-ai/issues?q=is%3Aissue%20is%3Aopen%20no%3Aassignee%20label%3A%22help%20wanted%22)
+
+To narrow a list to one area, add an area label such as `label:rust`,
+`label:typescript` or `label:project-map` to the search, for example
+[good first TypeScript issues](https://github.com/JJordan0C/owlr-ai/issues?q=is%3Aissue%20is%3Aopen%20no%3Aassignee%20label%3A%22good%20first%20issue%22%20label%3Atypescript).
+Read the discussion before you start and leave a comment, in case someone is
+already working on it. [Make and test a change](#make-and-test-a-change)
+covers the checks to run. To explore the editor views without a private
+repository, [try a temporary two-folder workspace](docs/project-map.md#try-a-temporary-two-folder-workspace).
+
 Use a small example project you can share. Remove credentials, listener
 keys, private paths, prompts and proprietary code from examples and images.
 
