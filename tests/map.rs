@@ -707,3 +707,40 @@ fn confirmed_router_styles_follow_mounts_across_files_and_unconfirmed_ones_stay_
     let model: Value = serde_json::from_slice(&map(root, &[])).unwrap();
     assert_eq!(route_keys(&model), ["GET /orders/:id scan"]);
 }
+
+#[test]
+fn unknown_formats_and_views_are_rejected_before_a_scan() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::write(root.join("main.py"), "print('hello')\n").unwrap();
+    fs::write(root.join("kept.txt"), "previous output").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_owlr")).current_dir(root).arg("map").args(args).output().unwrap()
+    };
+
+    // The folder has no assisted setup. A typo is reported before that check
+    // and before the inventory is written.
+    for (args, message) in [
+        (&["--format", "jsoon"][..], "unknown format jsoon: expected json, mermaid, inventory"),
+        (&["--format", "inventory", "--view", "banana"], "unknown view banana: expected all, architecture, data, pages"),
+        (&["--view", "banana"], "unknown view banana: expected all, architecture, data, pages"),
+        (&["--format", "mermaid", "--view", "banana"], "unknown view banana: expected all, architecture, data, pages"),
+        (&["--format", "text"], "unknown format text: expected json, mermaid, inventory"),
+        (&["--assist-plan", "--format", "jsoon"], "unknown format jsoon: expected json, mermaid, inventory"),
+    ] {
+        let output = run(&[args, &["--out", "kept.txt"]].concat());
+        assert!(!output.status.success(), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {}", String::from_utf8_lossy(&output.stdout));
+        assert_eq!(String::from_utf8_lossy(&output.stderr).trim_end(), format!("owlr map: {message}"), "{args:?}");
+        assert_eq!(fs::read_to_string(root.join("kept.txt")).unwrap(), "previous output", "{args:?}");
+    }
+
+    // Valid choices keep working: an inventory needs no assisted setup, and
+    // each Mermaid view renders once the project is set up.
+    let inventory = run(&["--format", "inventory", "--view", "all"]);
+    assert!(inventory.status.success(), "{}", String::from_utf8_lossy(&inventory.stderr));
+    assert!(serde_json::from_slice::<Value>(&inventory.stdout).is_ok());
+    for view in ["all", "architecture", "data", "pages"] {
+        assert!(!map(root, &["--format", "mermaid", "--view", view]).is_empty(), "{view}");
+    }
+}

@@ -64,6 +64,7 @@ use std::{
 };
 
 const DATABASE: &str = "database";
+const FORMATS: &[&str] = &["json", "mermaid", "inventory"];
 
 const USAGE: &str = "Usage: owlr map [ROOT] [--format json|mermaid|inventory] [--view all|architecture|data|pages] [--out FILE]
        owlr map [ROOT] --assist-plan [--incremental | --peer ROOT ...]
@@ -363,6 +364,11 @@ pub fn run(args: &[&str]) -> Result<(), String> {
             _ => return Err(USAGE.to_string()),
         }
     }
+    // A typo is reported before the setup check, the inventory or a scan.
+    if !FORMATS.contains(&format) {
+        return Err(format!("unknown format {format}: expected {}", FORMATS.join(", ")));
+    }
+    mermaid::check_view(view)?;
     let root = Path::new(root.unwrap_or("."));
     if setup != assistance::Options::default() {
         if check || out.is_some() || format != "json" || view != "all" { return Err(USAGE.to_string()); }

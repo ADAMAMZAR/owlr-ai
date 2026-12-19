@@ -5,6 +5,19 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 const VIEWS: &[&str] = &["architecture", "data", "pages"];
 
+/// Accepts `all` or one of the diagram views, so a caller can reject a typo
+/// before building the model.
+pub fn check_view(view: &str) -> Result<(), String> {
+    if view == "all" || VIEWS.contains(&view) {
+        return Ok(());
+    }
+    Err(unknown_view(view))
+}
+
+fn unknown_view(view: &str) -> String {
+    format!("unknown view {view}: expected all, {}", VIEWS.join(", "))
+}
+
 pub fn render(model: &Model, view: &str) -> Result<String, String> {
     match view {
         "architecture" => Ok(architecture(model)),
@@ -17,7 +30,7 @@ pub fn render(model: &Model, view: &str) -> Result<String, String> {
             }
             Ok(out)
         }
-        _ => Err(format!("unknown view {view}: expected all, {}", VIEWS.join(", "))),
+        _ => Err(unknown_view(view)),
     }
 }
 

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- `owlr map` now rejects an unknown `--format` or `--view` value with the
+  accepted choices before it checks the setup, lists files or writes `--out`.
+
 ## 0.1.29 - 2026-12-18
 
 ### Fixed
