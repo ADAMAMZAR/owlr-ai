@@ -931,8 +931,9 @@ After setup, `owlr map` builds a local structural view of the modules
 and their dependencies, the database schema, the pages and the links between
 them, the HTTP routes and the client calls that reach them. Each snapshot is
 deterministic, so `owlr map diff` reports what a change did to the structure,
-for example a new table, a renamed column, a removed route or a page that now
-queries the database directly.
+for example a new table, a renamed column, a value added to an enum, a removed
+route or a page that now queries the database directly. Enum values are compared
+as a set, so reordering them is not a change.
 
 ```powershell
 owlr map --out before.json

@@ -25,6 +25,10 @@ pub struct Section {
     pub columns: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub enums: BTreeMap<String, Vec<String>>,
+    /// Members of enums present in both snapshots. Members are compared as a
+    /// set, so reordering them is not a change.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub enum_values: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub relations: Vec<Relation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -77,6 +81,17 @@ pub fn compare(old: &Model, new: &Model) -> Difference {
     for (name, values) in &old.enums {
         if !new.enums.contains_key(name) {
             d.removed.enums.insert(name.clone(), values.clone());
+        }
+    }
+    for (name, after) in &new.enums {
+        if let Some(before) = old.enums.get(name) {
+            let (added, removed) = set_difference(before, after);
+            if !added.is_empty() {
+                d.added.enum_values.insert(name.clone(), added);
+            }
+            if !removed.is_empty() {
+                d.removed.enum_values.insert(name.clone(), removed);
+            }
         }
     }
     // A renamed column renames its relations too: compare them after the rename.
@@ -241,6 +256,8 @@ fn summary(d: &Difference, old: &Model, new: &Model) -> String {
     count(d.changed.renamed_columns.len(), "", "column renamed", "columns renamed");
     count(d.added.enums.len(), "+", "enum", "enums");
     count(d.removed.enums.len(), "-", "enum", "enums");
+    count(d.added.enum_values.values().map(Vec::len).sum(), "+", "enum value", "enum values");
+    count(d.removed.enum_values.values().map(Vec::len).sum(), "-", "enum value", "enum values");
     count(d.added.routes.len(), "+", "route", "routes");
     count(d.removed.routes.len(), "-", "route", "routes");
     count(d.added.pages.len(), "+", "page", "pages");
@@ -282,6 +299,11 @@ pub fn text(d: &Difference) -> String {
         }
         for (name, values) in &section.enums {
             line(format!("{sign} enum {name} ({})", values.join(", ")));
+        }
+        for (name, values) in &section.enum_values {
+            for value in values {
+                line(format!("{sign} value {name}.{value}"));
+            }
         }
         for relation in &section.relations {
             line(format!("{sign} relation {} → {}", relation.from, relation.to));
@@ -325,4 +347,96 @@ pub fn text(d: &Difference) -> String {
     }
     line(format!("Summary: {}", d.summary));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(enums: &[(&str, &[&str])]) -> Model {
+        let mut model = Model::default();
+        for (name, values) in enums {
+            model.enums.insert((*name).to_string(), values.iter().map(|v| (*v).to_string()).collect());
+        }
+        model
+    }
+
+    fn values(section: &Section) -> Vec<(String, Vec<String>)> {
+        section.enum_values.iter().map(|(name, values)| (name.clone(), values.clone())).collect()
+    }
+
+    fn of(name: &str, members: &[&str]) -> Vec<(String, Vec<String>)> {
+        vec![(name.to_string(), members.iter().map(|m| (*m).to_string()).collect())]
+    }
+
+    #[test]
+    fn reports_a_value_added_to_an_existing_enum() {
+        let d = compare(
+            &model(&[("OrderStatus", &["PENDING", "PAID"])]),
+            &model(&[("OrderStatus", &["PENDING", "PAID", "REFUNDED"])]),
+        );
+        assert_eq!(values(&d.added), of("OrderStatus", &["REFUNDED"]));
+        assert!(d.removed.enum_values.is_empty());
+        assert!(d.added.enums.is_empty());
+        assert_eq!(d.summary, "+1 enum value");
+        assert!(text(&d).contains("+ value OrderStatus.REFUNDED\n"));
+    }
+
+    #[test]
+    fn reports_a_value_removed_from_an_existing_enum() {
+        let d = compare(
+            &model(&[("OrderStatus", &["PENDING", "PAID", "VOID"])]),
+            &model(&[("OrderStatus", &["PENDING", "PAID"])]),
+        );
+        assert_eq!(values(&d.removed), of("OrderStatus", &["VOID"]));
+        assert!(d.added.enum_values.is_empty());
+        assert_eq!(d.summary, "-1 enum value");
+        assert!(text(&d).contains("- value OrderStatus.VOID\n"));
+    }
+
+    #[test]
+    fn a_replaced_value_is_one_addition_and_one_removal() {
+        let d = compare(
+            &model(&[("OrderStatus", &["PENDING", "PAID"])]),
+            &model(&[("OrderStatus", &["PENDING", "SETTLED"])]),
+        );
+        assert_eq!(values(&d.added), of("OrderStatus", &["SETTLED"]));
+        assert_eq!(values(&d.removed), of("OrderStatus", &["PAID"]));
+        assert_eq!(d.summary, "+1 enum value, -1 enum value");
+    }
+
+    #[test]
+    fn unchanged_or_reordered_values_stay_quiet() {
+        let before = model(&[("OrderStatus", &["PENDING", "PAID"])]);
+        for after in [model(&[("OrderStatus", &["PENDING", "PAID"])]), model(&[("OrderStatus", &["PAID", "PENDING"])])] {
+            let d = compare(&before, &after);
+            assert!(d.added.enum_values.is_empty() && d.removed.enum_values.is_empty());
+            assert_eq!(d.summary, "no structural change");
+            assert_eq!(text(&d), "Summary: no structural change\n");
+        }
+    }
+
+    #[test]
+    fn a_new_enum_is_one_event_without_its_values_counted_again() {
+        let d = compare(&model(&[]), &model(&[("OrderStatus", &["PENDING", "PAID"])]));
+        assert_eq!(d.added.enums.len(), 1);
+        assert!(d.added.enum_values.is_empty());
+        assert_eq!(d.summary, "+1 enum");
+        assert_eq!(text(&d), "+ enum OrderStatus (PENDING, PAID)\nSummary: +1 enum\n");
+    }
+
+    #[test]
+    fn values_are_sorted_and_serialized_as_enum_values() {
+        let d = compare(
+            &model(&[("Role", &["ADMIN"]), ("OrderStatus", &["PENDING"])]),
+            &model(&[("Role", &["ADMIN", "OWNER", "GUEST"]), ("OrderStatus", &["PENDING", "PAID"])]),
+        );
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(
+            json["added"],
+            serde_json::json!({"enumValues": {"OrderStatus": ["PAID"], "Role": ["GUEST", "OWNER"]}})
+        );
+        assert_eq!(json["removed"], serde_json::json!({}));
+        assert_eq!(d.summary, "+3 enum values");
+    }
 }
