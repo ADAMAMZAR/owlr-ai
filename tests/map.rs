@@ -437,6 +437,45 @@ fn diffs_migrations_and_ignores_unrelated_sql() {
 }
 
 #[test]
+fn diffs_a_value_added_to_an_existing_enum() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path();
+    let migrations = root.join("project/migrations");
+    fs::create_dir_all(&migrations).unwrap();
+    fs::write(
+        migrations.join("001.sql"),
+        "CREATE TYPE order_status AS ENUM ('PENDING', 'PAID');",
+    )
+    .unwrap();
+    map(root, &["project", "--out", "before.json"]);
+
+    fs::write(
+        migrations.join("002.sql"),
+        "ALTER TYPE order_status ADD VALUE 'REFUNDED';",
+    )
+    .unwrap();
+    map(root, &["project", "--out", "after.json"]);
+
+    let output = map(
+        root,
+        &["diff", "before.json", "after.json", "--format", "json"],
+    );
+    let diff: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+        diff["added"],
+        json!({"enumValues": {"order_status": ["REFUNDED"]}})
+    );
+    assert_eq!(diff["removed"], json!({}));
+    assert_eq!(diff["summary"], "+1 enum value");
+
+    let text = String::from_utf8(map(root, &["diff", "before.json", "after.json"])).unwrap();
+    assert_eq!(
+        text,
+        "+ value order_status.REFUNDED\nSummary: +1 enum value\n"
+    );
+}
+
+#[test]
 fn maps_express_and_hono_routes_and_links_client_calls() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path();

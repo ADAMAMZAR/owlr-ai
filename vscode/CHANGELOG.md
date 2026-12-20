@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `owlr map diff` and **Last AI Changes** now report values added to or
+  removed from an existing enum, such as `+ value OrderStatus.REFUNDED`.
+  Reordering an enum's values is not reported as a change.
 - Project Map and **Last AI Changes** now follow Undo and Redo for Gemini,
   Claude Code and Codex. Restoring a file clears its current change and any
   dependent highlights it alone caused. Partial reversals update verified
