@@ -14,7 +14,7 @@ Module._load = function(id, ...args) {
 const { activeSelection } = require("../out/selection");
 Module._load = load;
 
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "owlr-selection-")));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "owlr-selection-")));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 const folder = { uri: { toString: () => `file://${root}` } };
 
