@@ -116,3 +116,25 @@ test("a tab the user frees wakes the queue and disposal answers waiting commands
     await pool.run("late", reply("late"));
     assert.deepEqual(replies.at(-1), ["late", { error: "Agent terminal closed" }]);
 });
+
+test("the waiting queue stops at its limit and accepts a job again once a slot frees", async () => {
+    const { created, create, done } = tabs();
+    const pool = new TerminalPool(create, () => 1);
+    const { replies, reply } = recorder();
+    const run = command => pool.run(command, reply(command));
+    void run("busy");
+    const queued = Array.from({ length: 32 }, (_, i) => `job${i + 1}`);
+    for (const command of queued) void run(command);
+    await run("rejected");
+    assert.deepEqual(replies.at(-2), ["job32", { queued: 32 }]);
+    assert.deepEqual(replies.at(-1), ["rejected", { error: "Too many queued terminal commands" }]);
+
+    // Freeing one slot makes room for one more job, behind the 32 already waiting.
+    await done("busy");
+    await run("late");
+    assert.deepEqual(replies.at(-1), ["late", { queued: 32 }]);
+    for (const command of [...queued, "late"]) await done(command);
+    assert.deepEqual(created[0].ran, ["busy", ...queued, "late"]);
+    assert.ok(!replies.some(([command, message]) => command === "rejected" && !message.error));
+    pool.dispose();
+});
